@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.0
+
+- pi-flow 1.11.0: generated fix jobs stay within the file limit (findings sharing a fixture run in sequence instead of merging), one admission check for every generated job, generated items inherit focused checks, `[produces]` outputs, never-started items reopen by themselves, `amend`, effective settings at handoff, clearer progress posts.
+
+## 0.6.0
+
+- pi-flow 1.10.0: failed items are reworked from the code (rewritten, made to wait for what they lack, or given up with the reason) instead of retried unchanged; scope widening under full autonomy; background items run on `parallel` shared `pi --mode rpc` processes without MCP servers or subagents, instead of a new pi per turn; `parallel` caps agent sessions overall. Adds a test against the real Pi CLI.
+
+## 0.5.0
+
+- pi-flow 1.9.0: your parallelism as the ceiling, `[readonly]` items, releasing dependents of exhausted items, stronger retries, scaled repair budget, stray-process/simulator cleanup and a memory guard, progress reports and manager mode in the planning chat.
+
 ## 0.4.2
 
 - pi-flow 1.8.2 / pi-check 1.2.1: fixes from the independent review (safe recovery, Web liveness, no truncated splits, reserved growth, config carry-over, retry correctness). Test fixes: a leaking `fetch` mock in `runner.test.mjs`, and `tests/package.test.mjs` resolves `playwright-core` through `playwright`.
