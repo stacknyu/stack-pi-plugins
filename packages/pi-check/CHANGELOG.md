@@ -1,5 +1,9 @@
 # pi-check changelog
 
+## 1.2.3
+
+- The `pi-check` command is installed again: npm 11 dropped the `./cli.mjs` bin path from 1.2.2.
+
 ## 1.2.2
 
 Large runs are no longer slower than the test runner alone.
