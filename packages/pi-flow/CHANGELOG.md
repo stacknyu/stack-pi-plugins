@@ -1,5 +1,9 @@
 # pi-flow changelog
 
+## 1.11.3
+
+- A worker's edits to the running task's own files (`.tasks/<task>/`: brief, rules, questions, items) are undone before the item is judged, even when `allowedPaths` lists them. Evidence appended to the brief changed the task's approval and silently turned the automatic manager off. Workers are told to put evidence in their reply instead.
+
 ## 1.11.2
 
 - A worker's `BLOCKED: env` about the check machinery (a busy or restarted pi-check, a stopped database or container, generated files a fresh worktree lacks) is retried automatically within the recovery budget instead of ending the night. Missing credentials still wait for you.

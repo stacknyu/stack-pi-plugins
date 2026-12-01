@@ -868,6 +868,7 @@ ${c.subagents === true ? "- You may use subagents to read, search and research. 
 - If the item clearly needs more than these size limits, do not start editing: reply with exactly one line NEEDS: <files> files, <lines> lines (your honest estimate). The limits are then raised for you.
 - If the current code already does everything "Done when" asks (another item did it), change nothing and reply with one line: ALREADY DONE: <where you verified it>. The runner still runs the checks.
 - If it needs work from another queue item that has not landed yet, undo your edits and reply with one line: WAITING: <item ids, e.g. A03, B02> — <what is missing>. It runs again after them.
+- Never edit the task's own files under .tasks/ (brief, rules, questions, items): put the evidence an item asks for in your reply.
 - If it cannot be done for any other reason, undo your edits and reply with exactly one line:
   BLOCKED: decision: <the question only the user can answer>   (a product/design choice the plan does not settle)
   BLOCKED: env: <what is missing>   (credentials, a service, a tool that is not installed). A slow or busy check runner is not missing: wait a minute and run the check again, at most three times, before saying so.${c.autonomy === "full" && c.widenScope !== false && !item.readonly && !item.repairParent ? "\n  BLOCKED: scope: <exact repo-relative file>   (only the item's path list is in the way; the runner can add the file without asking). Never use this to override an explicit task restriction or bypass a check." : ""}
@@ -1633,6 +1634,13 @@ async function judge(c, cwd, base, reply, item = {}) {
 	if (waiting) return `agent: WAITING: ${waiting[1].slice(0, 300)}`;
 	const blocked = reply.match(/^\s*BLOCKED:\s*(.+)$/m);
 	if (blocked) return `agent: BLOCKED: ${blocked[1].slice(0, 300)}`;
+	// The running task's own files are what the user approved: a worker's edit there (evidence appended to the
+	// brief, say) would silently turn the automatic manager off. Put them back; the reply and notes keep the evidence.
+	if (c.task) {
+		const own = `.tasks/${c.task}`;
+		await git(cwd, "restore", `--source=${base}`, "--staged", "--worktree", "--", own);
+		await git(cwd, "clean", "-fdq", "--", own);
+	}
 	const m = await measure(cwd, base, c.allowedPaths, c.generatedPaths ?? []);
 	if (item.readonly) return m.files.length ? `read-only item changed files: ${m.files.slice(0, 5).join(", ")}` : undefined;
 	// passing checks are not the result: what it declares it produces must exist (a no-change [check] included)
