@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { DIR, TRANSIENT, DECISION, reworkable, acquireProcessLock, allItems, approvedTask, enqueueControl, ensureDir, findPiWeb, loadJson, piTurn, pidAlive, readConfig, resolvePi, saveJson, validateRecovery, webClient, webTurn } from "./runner.mjs";
+import { DIR, transient, DECISION, reworkable, acquireProcessLock, allItems, approvedTask, enqueueControl, ensureDir, findPiWeb, loadJson, piTurn, pidAlive, readConfig, resolvePi, saveJson, validateRecovery, webClient, webTurn } from "./runner.mjs";
 
 export { approvedTask };
 
@@ -243,14 +243,14 @@ export async function supervise(repo, { tickMs = HEALTH_TICK_MS, reviewBackoffMs
 					if (!admitted) continue;
 					// The runner reworks failed items itself (a fresh look at the code that rewrites the item). A model review here
 					// could only retry the item unchanged, so there is none: one plain retry if the rework never ran, then release.
-					if (c.rework !== false && !decision && !TRANSIENT.test(failure)) {
+					if (c.rework !== false && !decision && !transient(failure)) {
 						if (reworkable(failure) && (state.reworks?.[item.key] ?? 0) < (c.maxReworks ?? 2)) dispatchRetry(item, "run it again; if it fails the runner reworks it");
 						else if (!releaseHeld(item, failure)) continue;
 						dispatched = true;
 						continue;
 					}
 					const token = hash([item.key, state.failed[item.key], manager.attempts[item.id] ?? 0]);
-					if (c.retryTransient !== false && TRANSIENT.test(state.failed[item.key])) { dispatchRetry(item, "transient failure (timeout, session or provider error): run it again"); dispatched = true; continue; }
+					if (c.retryTransient !== false && transient(state.failed[item.key])) { dispatchRetry(item, "transient failure (timeout, session, provider or check-runner error): run it again"); dispatched = true; continue; }
 					if (!decision && c.retryTransient !== false && (manager.reviews[token]?.count ?? 0) >= MAX_REVIEW_ATTEMPTS && !manager.reviews[token]?.done) {
 						// the manager model could not be reached: the worker still gets the recorded evidence
 						manager.reviews[token].done = true;

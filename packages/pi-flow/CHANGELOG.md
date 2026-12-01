@@ -1,5 +1,9 @@
 # pi-flow changelog
 
+## 1.11.2
+
+- A worker's `BLOCKED: env` about the check machinery (a busy or restarted pi-check, a stopped database or container, generated files a fresh worktree lacks) is retried automatically within the recovery budget instead of ending the night. Missing credentials still wait for you.
+- Workers are told that a slow or busy check runner is not a missing environment: wait and run the check again before stopping.
 ## 1.11.1
 
 - Existing repositories get a one-time, no-prompt config update when idle. The original is backed up in `.pi-queue/config.json.bak-unversioned`; existing settings, including an explicit empty install command, are kept. New defaults and unknown keys are recorded in the queue log. The schema marker does not change task approval; an already outdated approval is never silently replaced.

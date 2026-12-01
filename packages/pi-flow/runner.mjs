@@ -175,6 +175,11 @@ export function approvedTask(repo, c) {
 export const NEEDS_PERSON = /BLOCKED: (decision|env)\b|needs you|credentials?|missing contract|outside.*(scope|allowed)|not authorized|permission denied|growth budget/i;
 /** Failures that say nothing about the code: retried without a model diagnosis. */
 export const TRANSIENT = /^(timed out after|pi exited with an error|runner error|Pi Web|worker did not confirm|stopped by request|interrupted|conflict with an item merged meanwhile)/i;
+/** A worker's "BLOCKED: env" about the check machinery (a busy or restarted checker, a stopped database or
+ * container, generated files a fresh worktree lacks) clears with time or a rerun; missing credentials never do. */
+const INFRA = /pi-check|broker|unresponsive|docker|container|postgres|ECONNREFUSED|ECONNRESET|socket hang up|generated (cloudflare )?(types|bindings)|\.cloudflare\/types|runtime types|exited 2 before|aborted/i;
+const SECRET = /credentials?|api key|secret|token|permission denied|not authorized|log ?in|sign ?in/i;
+export const transient = (failure) => !!failure && (TRANSIENT.test(failure) || (/^agent: BLOCKED: env\b/i.test(failure) && INFRA.test(failure) && !SECRET.test(failure)));
 export const DECISION = /BLOCKED: decision\b/i;
 
 /** Derived items the queue added by itself (split parts beyond their parent, gap fixes, repairs). */
@@ -199,7 +204,7 @@ export function validateRecovery(proposal, state, items, manager = {}, c = {}) {
 		if (Object.values(state.running ?? {}).some((r) => !r || (!r.id && !r.key) || r.key === item.key || r.id === id)) throw new Error(`${id}: worker still owns the item`);
 		if (/^depends on \S+, which (failed|is unknown)$/.test(failure)) throw new Error(`${id}: recover the failed prerequisite instead`);
 		const decided = proposal.decided === true && c.autonomy === "full" && DECISION.test(failure) && !NEEDS_PERSON.test(failure.replace(DECISION, ""));
-		if (NEEDS_PERSON.test(failure) && !decided) throw new Error(`${id}: needs human attention, not automatic recovery`);
+		if (NEEDS_PERSON.test(failure) && !decided && !transient(failure)) throw new Error(`${id}: needs human attention, not automatic recovery`);
 	}
 	const action = { action: proposal.action, ids, reason: proposal.reason.slice(0, 3000), ...(proposal.decided === true ? { decided: true } : {}) };
 	if (proposal.action === "retry") return action;
@@ -236,7 +241,7 @@ export function applyControl(state, items, ctl) {
 	} else if (ctl.action === "retry") {
 		for (const i of pick(ctl.ids)) {
 			// a second try on the same model and effort mostly repeats the failure: each retry runs stronger
-			if (state.failed[i.key] && !TRANSIENT.test(state.failed[i.key])) state.boost = { ...(state.boost ?? {}), [i.key]: (state.boost?.[i.key] ?? 0) + 1 };
+			if (state.failed[i.key] && !transient(state.failed[i.key])) state.boost = { ...(state.boost ?? {}), [i.key]: (state.boost?.[i.key] ?? 0) + 1 };
 			// a person stepped in (an answer, more limits, their own retry): the item may be reworked again
 			if (ctl.by !== "auto" && state.reworks?.[i.key]) delete state.reworks[i.key];
 			if (state.failed[i.key] || state.retried?.[i.key] || state.deferred?.[i.key]) changed.push(i.id);
@@ -865,7 +870,7 @@ ${c.subagents === true ? "- You may use subagents to read, search and research. 
 - If it needs work from another queue item that has not landed yet, undo your edits and reply with one line: WAITING: <item ids, e.g. A03, B02> — <what is missing>. It runs again after them.
 - If it cannot be done for any other reason, undo your edits and reply with exactly one line:
   BLOCKED: decision: <the question only the user can answer>   (a product/design choice the plan does not settle)
-  BLOCKED: env: <what is missing>   (credentials, a service, a tool that is not installed)${c.autonomy === "full" && c.widenScope !== false && !item.readonly && !item.repairParent ? "\n  BLOCKED: scope: <exact repo-relative file>   (only the item's path list is in the way; the runner can add the file without asking). Never use this to override an explicit task restriction or bypass a check." : ""}
+  BLOCKED: env: <what is missing>   (credentials, a service, a tool that is not installed). A slow or busy check runner is not missing: wait a minute and run the check again, at most three times, before saying so.${c.autonomy === "full" && c.widenScope !== false && !item.readonly && !item.repairParent ? "\n  BLOCKED: scope: <exact repo-relative file>   (only the item's path list is in the way; the runner can add the file without asking). Never use this to override an explicit task restriction or bypass a check." : ""}
   BLOCKED: <reason>   (anything else, e.g. the plan contradicts the code)
   Prefer the plan's rules and the existing code's conventions over asking; only real gaps are BLOCKED.
 - Stop every dev server, emulator, simulator, watcher or other background process you start before you reply. Never leave anything running.
@@ -890,7 +895,7 @@ export function mentionedPaths(text) {
 /** Failures a rewritten item can fix. Not: provider/session errors (retried as they are), decisions and missing
  *  environment (a person or the manager answers those), budgets, stops. */
 export function reworkable(reason) {
-	return !!reason && !TRANSIENT.test(reason) && !/^agent: BLOCKED: (decision|env)\b/i.test(reason) && !/credentials?|permission denied|not authorized|^needs you|growth budget|^stopped by request|^commit failed|^could not fast-forward|^read-only item changed/i.test(reason);
+	return !!reason && !transient(reason) && !/^agent: BLOCKED: (decision|env)\b/i.test(reason) && !/credentials?|permission denied|not authorized|^needs you|growth budget|^stopped by request|^commit failed|^could not fast-forward|^read-only item changed/i.test(reason);
 }
 
 // Unlike mentionedPaths (used for diagnostic hints), never extract a grant from part of a path.

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpa
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
+import { DEFAULTS, transient, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
 
 const item = (tags = "") => parseQueue(`- [ ] A01 — Edit one file. Done when: tested. [areas: src/a] ${tags}`)[0];
 const model = { provider: "example", id: "small", reasoning: false, cost: { input: 1, output: 2 } };
@@ -1233,4 +1233,18 @@ test("amend: one item gets exact extra files or new text without editing the pla
 	assert.equal(now[0].key, items[0].key);
 	assert.match(now[0].line, /^O29 — Fix it and its test/);
 	assert.deepEqual(applyControl(state, items, { action: "amend", ids: ["O29"], line: "no done-when here", by: "user" }), [], "an amendment without Done when changes nothing");
+});
+
+test("a busy check runner or missing generated files is retried automatically; missing credentials are not", () => {
+	for (const f of [
+		"agent: BLOCKED: env: `pi-check status` still reports the shared broker unresponsive",
+		"agent: BLOCKED: env: The Worker typecheck reports missing Cloudflare runtime types and the generated bindings omit `HYPERDRIVE`",
+		"agent: BLOCKED: env: Docker is not running"
+	]) assert.equal(transient(f), true, f);
+	for (const f of ["agent: BLOCKED: env: STRIPE_SECRET_KEY credentials are missing", "agent: BLOCKED: decision: which API?", "check failed: pi-check (exit 1)"]) assert.equal(transient(f), false, f);
+	const items = parseQueue("- [ ] A01 — Edit one file. Done when: tested. [areas: src/a]");
+	const state = { failed: { [items[0].key]: "agent: BLOCKED: env: pi-check broker is alive but unresponsive" }, done: {}, running: {} };
+	assert.deepEqual(validateRecovery({ action: "retry", ids: ["A01"], reason: "check runner was busy" }, state, items).ids, ["A01"]);
+	state.failed[items[0].key] = "agent: BLOCKED: env: the API key is missing";
+	assert.throws(() => validateRecovery({ action: "retry", ids: ["A01"], reason: "retry" }, state, items), /needs human attention/);
 });
