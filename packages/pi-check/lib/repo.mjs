@@ -107,6 +107,17 @@ export class RootCtx {
 		return this._listing;
 	}
 
+	/** Re-read the file list; when files were added or removed, drop what was derived from it. */
+	refreshListing() {
+		const before = this._listing;
+		this._listing = undefined;
+		const after = this.listing();
+		if (before && before.files.length === after.files.length && after.files.every((f) => before.set.has(f))) return false;
+		this.version++;
+		this.memo.clear();
+		return true;
+	}
+
 	has(r) {
 		return this.listing().set.has(r);
 	}
@@ -126,10 +137,10 @@ export class RootCtx {
 		return this.hasher.hash(this.path(r));
 	}
 
-	/** Within fn, each file is stat'ed at most once (many units share inputs). */
-	batch(fn) {
+	/** Within fn, each file is stat'ed at most once (many units share inputs). Pass a map to share it across calls. */
+	batch(fn, shared) {
 		const outer = this._hc;
-		if (!outer) this._hc = new Map();
+		if (!outer) this._hc = shared ?? new Map();
 		try {
 			return fn();
 		} finally {

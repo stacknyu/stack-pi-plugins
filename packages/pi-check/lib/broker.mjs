@@ -404,19 +404,23 @@ export class Broker {
 		if (!available) return 0;
 		const groups = new Map();
 		for (const j of this.running) groups.set(j.group.name, (groups.get(j.group.name) ?? 0) + 1);
-		let ready = 0;
+		// Count the jobs that could start, not pending units: units of one group start together as batches.
+		const units = new Map();
 		for (const t of this.pending) {
 			if (reserved && this.laneOf(t) !== lane) continue;
 			if (t.speculative && !task.speculative) continue;
-			const g = this.groupOf(t), busy = groups.get(g.name) ?? 0;
-			if (busy >= g.limit) continue;
-			groups.set(g.name, busy + 1);
-			ready++;
+			const g = this.groupOf(t), u = units.get(g.name);
+			if (u) u.n++;
+			else units.set(g.name, { g, n: 1, size: (!t.exec && ADAPTERS[t.project?.lang]?.batchSize?.(t.kind)) || 1 });
 		}
+		let ready = 0;
+		for (const { g, n, size } of units.values()) ready += Math.max(0, Math.min(g.limit - (groups.get(g.name) ?? 0), Math.ceil(n / size)));
 		const slots = Math.max(1, Math.min(ready, limit - peers.length));
 		// Leave capacity for a late requester instead of leasing the whole budget to one job.
 		const ceiling = this.config.threads || Math.ceil(budget / Math.min(limit, 2));
-		return Math.min(ceiling, Math.max(1, Math.floor(available / slots)));
+		const share = Math.min(ceiling, Math.max(1, Math.floor(available / slots)));
+		// A type checker runs on one thread (two with its GC); more would only be idle budget the tests could use.
+		return task.kind === "typecheck" && !this.config.threads ? Math.min(2, share) : share;
 	}
 
 	pump() {
@@ -550,9 +554,19 @@ export class Broker {
 			if (finalized.has(t)) return;
 			finalized.add(t);
 			job.completed++;
-			rc.invalidate(true);
+			// A batch reports its files together. Per-file git calls, a full unit rebuild and fresh stats of shared
+			// inputs made large runs quadratic and froze the broker, so the files reported in one turn share one
+			// re-listing (units are rebuilt only when files were added or removed), one stat per input and one
+			// base-branch state. Re-hashing a unit's inputs still catches any edit made during the run.
+			if (!job.turn) {
+				job.turn = { hashes: new Map(), base: undefined };
+				setImmediate(() => (job.turn = undefined));
+				rc.refreshListing();
+				if (baseClean) job.turn.base = this.baseIsClean(rc);
+			}
+			const turn = job.turn;
 			const current = this.unitsOf(rc, project, kind, t.extraEnv, t.extraArgs).find((u) => u.target === t.unit.target);
-			const after = current && rc.batch(() => this.keyOf(rc, project, kind, current, t.extra, t.extraEnv));
+			const after = current && rc.batch(() => this.keyOf(rc, project, kind, current, t.extra, t.extraEnv), turn.hashes);
 			const rec = { ...result, key: t.key, uid: t.uid, lang: project.lang, project: project.dir, kind, target: t.unit.target, label: t.unit.label, ms, at: Date.now(), root: r.name, speculative: t.speculative && !t.waiters.length };
 			if (ms > 0 && result.status !== "error") this.noteDuration(t.uid, ms);
 			if (t.speculative && !t.waiters.length) this.stats.speculativeRan++;
@@ -560,7 +574,7 @@ export class Broker {
 			if (after === t.key) {
 				if (result.status !== "error") this.cachePut(t.key, rec);
 				if (result.status !== "error") {
-					if (baseClean) this.updateKnown(rec, this.baseIsClean(rc) ?? { dirty: new Set(current.inputs) }, current.inputs);
+					if (baseClean) this.updateKnown(rec, turn.base ?? { dirty: new Set(current.inputs) }, current.inputs);
 					else this.noteIfBase(r, project, kind, t, rec);
 				}
 				this.unstable.delete(t.uid);
@@ -679,13 +693,18 @@ export class Broker {
 	noteIfBase(r, project, kind, t, rec) {
 		try {
 			const m = this.root(this.main);
-			m.rc.invalidate(true);
-			const base = this.baseIsClean(m.rc);
+			// Rebuilding the main checkout's state runs git and an import scan; once per 10 s, not once per unit.
+			const now = Date.now();
+			if (!this._baseMemo || now - this._baseMemo.at > 10_000) {
+				m.rc.invalidate(true);
+				this._baseMemo = { at: now, base: this.baseIsClean(m.rc), hashes: new Map() };
+			}
+			const base = this._baseMemo.base;
 			if (!base) return;
 			const mp = this.projects(m.rc).find((x) => x.id === project.id);
 			const mu = mp && this.unitsOf(m.rc, mp, kind, t.extraEnv, t.extraArgs).find((u) => u.target === t.unit.target);
 			if (!mu) return;
-			if (m.rc.batch(() => this.keyOf(m.rc, mp, kind, mu, t.extra, t.extraEnv)) === t.key) this.updateKnown(rec, base, mu.inputs);
+			if (m.rc.batch(() => this.keyOf(m.rc, mp, kind, mu, t.extra, t.extraEnv), this._baseMemo.hashes) === t.key) this.updateKnown(rec, base, mu.inputs);
 		} catch {}
 	}
 

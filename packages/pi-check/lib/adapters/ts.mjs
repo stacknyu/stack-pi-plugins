@@ -58,10 +58,14 @@ function importSpecs(text) {
 	const out = new Set();
 	let dynamicGlob = false;
 	for (const re of [/\bfrom\s+["']([^"']+)["']/g, /\bimport\s+["']([^"']+)["']/g, /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g, /\brequire\s*\(\s*["']([^"']+)["']\s*\)/g, /\b(?:vi|jest)\.(?:mock|requireActual|importActual)\(\s*["']([^"']+)["']/g, /@import\s+(?:url\()?["']([^"']+)["']/g]) {
-		for (const m of text.matchAll(re)) out.add(m[1]);
+		for (const m of text.matchAll(re)) if (!m[1].includes("${")) out.add(m[1]); // `from "${x}"` inside a template string is not an import
 	}
 	if (/import\.meta\.glob|require\.context/.test(text)) dynamicGlob = true;
-	return { specs: [...out], dynamicGlob };
+	// `import type` / `export type` statements are erased before tests run: a change behind them cannot change a test result.
+	const typeOnly = new Set();
+	for (const m of text.matchAll(/\b(?:import|export)\s+type\s+(?:\{[^}]*\}|\*\s+as\s+\w+|\w+)\s*from\s+["']([^"']+)["']/g)) typeOnly.add(m[1]);
+	for (const m of text.matchAll(/\b(?:import|export)\s+(?!type\b)(?:[\w*{][^;]*?)?\bfrom\s+["']([^"']+)["']|\bimport\s+["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']|\brequire\s*\(\s*["']([^"']+)["']|\b(?:vi|jest)\.(?:mock|requireActual|importActual)\(\s*["']([^"']+)["']/g)) typeOnly.delete(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5]);
+	return { specs: [...out], runtimeSpecs: [...out].filter((x) => !typeOnly.has(x)), dynamicGlob };
 }
 
 function workspace(rc) {
@@ -114,6 +118,30 @@ class Resolver {
 		for (const e of SRC_EXT) if (rc.has(`${p}/index${e}`)) return `${p}/index${e}`;
 		return undefined;
 	}
+	/** A workspace package's file for a subpath, from its `exports` (or `types`/`main` for "."), when it points at a file in the repo. */
+	packageEntry(pkgDir, sub) {
+		const key = `ts:pkgentry:${pkgDir}:${sub}`;
+		if (this.rc.memo.has(key)) return this.rc.memo.get(key);
+		const pj = readPkg(this.rc, pkgDir) ?? {};
+		const pick = (t) => (typeof t === "string" ? t : t && typeof t === "object" ? pick(t.types ?? t.import ?? t.default ?? t.node ?? t.require ?? Object.values(t)[0]) : undefined);
+		let target;
+		const ex = pj.exports;
+		if (typeof ex === "string" || (ex && typeof ex === "object" && !Object.keys(ex).some((k) => k.startsWith(".")))) target = sub === "." ? pick(ex) : undefined;
+		else if (ex && typeof ex === "object") {
+			if (ex[sub] !== undefined) target = pick(ex[sub]);
+			else
+				for (const [k, v] of Object.entries(ex)) {
+					const star = k.indexOf("*");
+					if (star < 0 || !sub.startsWith(k.slice(0, star)) || !sub.endsWith(k.slice(star + 1))) continue;
+					const t = pick(v);
+					if (t) target = t.replace("*", sub.slice(star, sub.length - (k.length - star - 1)));
+					break;
+				}
+		} else target = sub === "." ? (pj.types ?? pj.typings ?? pj.module ?? pj.main) : sub;
+		const f = target ? this.tryFile(joinRel(pkgDir, target)) : undefined;
+		this.rc.memo.set(key, f);
+		return f;
+	}
 	/** -> { file } | { pkgDir } | { unknownLocal: true } | undefined (external) */
 	resolve(from, spec) {
 		spec = spec.split("?")[0];
@@ -142,7 +170,10 @@ class Resolver {
 		const parts = spec.split("/");
 		const name = spec.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 		const pkgDir = this.ws.byName.get(name);
-		if (pkgDir !== undefined) return { pkgDir };
+		if (pkgDir !== undefined) {
+			const f = this.packageEntry(pkgDir, spec.length > name.length ? `.${spec.slice(name.length)}` : ".");
+			return f ? { file: f } : { pkgDir };
+		}
 		if (this.baseDir) {
 			const f = this.tryFile(joinRel(this.baseDir, spec));
 			if (f) return { file: f };
@@ -169,7 +200,7 @@ class Resolver {
 				rc.hasher.memo.set(mk, parsed);
 			}
 			if (parsed.dynamicGlob) conservative = true;
-			for (const s of parsed.specs) {
+			for (const s of parsed.runtimeSpecs ?? parsed.specs) {
 				const r = this.resolve(f, s);
 				if (!r) continue;
 				if (r.file) stack.push(r.file);
@@ -221,9 +252,32 @@ function common(rc, project) {
 	return out;
 }
 
+/** Config files the test runner reads: its own config, or vite.config when it has none. Other project
+ * configs (deploy, bundler, CSS) are not test inputs, and their import closure can be the whole app. */
+function testRunnerConfigs(files, dir) {
+	const top = files.filter((f) => dirOf(f) === dir);
+	const runner = top.filter((f) => /^(vitest|jest)\.(config|workspace|setup)(\.[\w-]+)?\.(c|m)?(j|t)s$/.test(baseOf(f)));
+	const vite = runner.some((f) => /^vitest\./.test(baseOf(f))) ? [] : top.filter((f) => /^vite\.config\.(c|m)?(j|t)s$/.test(baseOf(f)));
+	return [...runner, ...vite, ...top.filter((f) => /^\.env/.test(baseOf(f)) || /^(babel|\.babelrc)/.test(baseOf(f)))];
+}
+
+/** Setup files the runner configs name (setupFiles, globalSetup); when none are named, `setup` files inside
+ * test folders. A source file that merely has "setup" in its name is not an input of every test. */
+function testSetupFiles(rc, files, cfgFiles, dir) {
+	const named = new Set();
+	for (const cfg of cfgFiles) {
+		for (const m of (rc.text(cfg) ?? "").matchAll(/(?:setupFiles(?:AfterEnv)?|globalSetup)\s*:\s*(\[[^\]]*\]|['"`][^'"`]+['"`])/g)) {
+			for (const s of m[1].matchAll(/['"`]([^'"`]+)['"`]/g)) named.add(normRel(joinRel(dirOf(cfg), s[1].replace(/^\.\//, ""))));
+		}
+	}
+	if (named.size) return files.filter((f) => named.has(f) || [...named].some((n) => !/\.\w+$/.test(n) && f.startsWith(`${n}.`)));
+	const rel = (f) => (dir === "." ? f : f.slice(dir.length + 1));
+	return files.filter((f) => /(^|[.-])setup([.-][\w-]+)?\.(c|m)?(j|t)sx?$/i.test(baseOf(f)) && !/\.(test|spec)\./.test(baseOf(f)) && /(^|\/)(__tests__|tests?|__mocks__)\//.test(rel(f)));
+}
+
 const adapter = {
 	lang: "ts",
-	version: 1,
+	version: 2,
 
 	detect(rc) {
 		if (!rc.config.languages.ts) return [];
@@ -284,8 +338,8 @@ const adapter = {
 		if (kind === "test") {
 			const exclude = [...DEFAULT_TEST_EXCLUDE, ...(opts.exclude ?? [])];
 			const tests = files.filter((f) => TEST_FILE.test(f) && !matchAny(exclude, rel(f)) && !matchAny(exclude, f));
-			const cfgFiles = files.filter((f) => dirOf(f) === project.dir && (/\.config\.(c|m)?(j|t)s$/.test(f) || /^\.env/.test(baseOf(f)) || /^(babel|\.babelrc)/.test(baseOf(f))));
-			const setup = files.filter((f) => /setup/i.test(baseOf(f)) && /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(f) && !TEST_FILE.test(f));
+			const cfgFiles = testRunnerConfigs(files, project.dir);
+			const setup = testSetupFiles(rc, files, cfgFiles, project.dir);
 			const shared = [...base, ...res.closure([...cfgFiles, ...setup])];
 			return tests.map((t) => ({ target: t, label: t, inputs: [...shared, ...res.closure([t])] }));
 		}
@@ -296,7 +350,9 @@ const adapter = {
 		return { name: `ts:${project.dir}:${kind}`, limit: opts?.parallel ?? (kind === "lint" ? 2 : 1) };
 	},
 
-	batchSize: (kind) => (kind === "lint" ? 400 : kind === "test" ? 80 : 1),
+	// One test process per project, with its own workers, is how the runner is fastest: each extra process
+	// re-transforms the modules it loads.
+	batchSize: (kind) => (kind === "lint" ? 400 : kind === "test" ? 5000 : 1),
 
 	argsKey(opts, project) {
 		return JSON.stringify({ args: opts?.args ?? [], env: opts?.env ?? {}, cmd: opts?.cmd ?? "", tool: project.meta });
@@ -410,7 +466,9 @@ const adapter = {
 			mkdirSync(tmpDir, { recursive: true });
 			const outFile = join(tmpDir, `${tester}-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`);
 			const files = units.map((u) => relFromProject(u.target));
-			const args = tester === "vitest" ? ["run", "--reporter=json", `--outputFile=${outFile}`, ...(opts?.args ?? []), ...files] : ["--json", `--outputFile=${outFile}`, "--runTestsByPath", `--maxWorkers=${threads}`, "--ci", ...(opts?.args ?? []), ...files];
+			// vitest defaults to a worker per core; several batches at once would then oversubscribe the machine many times over.
+			const workers = (opts?.args ?? []).some((x) => /^--(max|min)Workers\b/.test(x)) ? [] : [`--maxWorkers=${Math.max(1, threads)}`];
+			const args = tester === "vitest" ? ["run", "--reporter=json", `--outputFile=${outFile}`, ...workers, ...(opts?.args ?? []), ...files] : ["--json", `--outputFile=${outFile}`, "--runTestsByPath", `--maxWorkers=${threads}`, "--ci", ...(opts?.args ?? []), ...files];
 			const r = await runProc({ cmd: bin, args, cwd, env, signal, nice, timeoutMs });
 			let j;
 			try {

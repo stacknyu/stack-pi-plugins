@@ -63,12 +63,16 @@ export function request(info, path, body, onEvent, timeoutMs, signal) {
 	});
 }
 
+/** A broker under load can take seconds to answer; only one that stays silent for a minute is stuck. */
 async function ping(info) {
-	try {
-		const r = await request(info, "/ping", undefined, undefined, 2000);
-		return r?.ok ? r : undefined;
-	} catch {
-		return undefined;
+	const until = Date.now() + 60_000;
+	for (;;) {
+		try {
+			const r = await request(info, "/ping", undefined, undefined, 5000);
+			if (r?.ok) return r;
+		} catch {}
+		if (Date.now() >= until || !pidAlive(info.pid)) return undefined;
+		await new Promise((res) => setTimeout(res, 1000));
 	}
 }
 

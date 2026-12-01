@@ -1,5 +1,13 @@
 # pi-check changelog
 
+## 1.2.2
+
+Large runs are no longer slower than the test runner alone.
+
+- **No quadratic bookkeeping.** Each finished unit used to rebuild every unit of its project (two `git ls-files` and a full import scan) and the main checkout's state, all on the broker's one thread: a 9,600-unit run took over an hour and the broker stopped answering. Units are now rebuilt only when files were added or removed; base-branch state is reused for 10 s. A full 867-unit Worker typecheck and test run took 5 min instead of over an hour.
+- **No CPU oversubscription.** vitest gets `--maxWorkers` equal to the CPU the broker allocated (unless the project sets it), and test batches hold 250 files instead of 80, so modules are transformed fewer times.
+- **A busy broker is not a dead one.** Clients keep pinging for up to a minute before reporting it unresponsive.
+- Type-only imports no longer make a test depend on a file; package `exports` resolve to the real file; only the test runner's own config and named setup files are inputs of every test (a deploy config's import closure was the whole app).
 ## 1.2.1
 
 Fixes from an independent review of 1.2.0.
