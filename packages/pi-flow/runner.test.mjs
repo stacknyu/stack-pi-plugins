@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpa
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, transient, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
+import { DEFAULTS, transient, priorNotes, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
 
 const item = (tags = "") => parseQueue(`- [ ] A01 — Edit one file. Done when: tested. [areas: src/a] ${tags}`)[0];
 const model = { provider: "example", id: "small", reasoning: false, cost: { input: 1, output: 2 } };
@@ -1247,4 +1247,13 @@ test("a busy check runner or missing generated files is retried automatically; m
 	assert.deepEqual(validateRecovery({ action: "retry", ids: ["A01"], reason: "check runner was busy" }, state, items).ids, ["A01"]);
 	state.failed[items[0].key] = "agent: BLOCKED: env: the API key is missing";
 	assert.throws(() => validateRecovery({ action: "retry", ids: ["A01"], reason: "retry" }, state, items), /needs human attention/);
+});
+
+test("a retried worker sees every user answer even when long attempt logs push it out of the recent notes", () => {
+	const notes = `# A04\n\n## Answer from the user (authoritative; it settles the earlier BLOCKED question)\nBuild only the feature door.\n\n# A04 attempt\n\n## Agent's last reply\n${"log line\n".repeat(3000)}`;
+	const seen = priorNotes(notes);
+	assert.match(seen, /Answers from the user for this item[\s\S]*Build only the feature door/);
+	assert.ok(seen.length < notes.length);
+	const short = "# A01\n\n## Answer from the user\nUse the sandbox key.\n";
+	assert.equal((priorNotes(short).match(/Use the sandbox key/g) ?? []).length, 1);
 });

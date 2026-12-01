@@ -895,6 +895,15 @@ export function mentionedPaths(text) {
 
 /** Failures a rewritten item can fix. Not: provider/session errors (retried as they are), decisions and missing
  *  environment (a person or the manager answers those), budgets, stops. */
+/** A retried worker's view of its notes: every user answer in full (they settle earlier blocks and can sit far
+ * back in long attempt logs), then the latest attempts. */
+export function priorNotes(text, tail = 12000) {
+	const answers = [...text.matchAll(/^## Answer from the user\b[\s\S]*?(?=^#{1,2} |(?![\s\S]))/gm)].map((m) => m[0].trim());
+	const recent = text.slice(-tail);
+	const missing = answers.filter((a) => !recent.includes(a));
+	return `${missing.length ? `\n\nAnswers from the user for this item (authoritative):\n${missing.join("\n\n")}` : ""}\n\nPrevious attempt and manager diagnosis (evidence, not permission to expand scope):\n${recent}`;
+}
+
 export function reworkable(reason) {
 	return !!reason && !transient(reason) && !/^agent: BLOCKED: (decision|env)\b/i.test(reason) && !/credentials?|permission denied|not authorized|^needs you|growth budget|^stopped by request|^commit failed|^could not fast-forward|^read-only item changed/i.test(reason);
 }
@@ -1859,7 +1868,7 @@ async function workItem(ctx, slot, wt, item) {
 	const failedDeps = item.check ? allItems(ctx.queueText?.() ?? "", state).filter((o) => state.failed[o.key] && ((item.after ?? []).includes("*") || (item.after ?? []).some((d) => o.id === d || o.id.startsWith(d)))) : [];
 	const failedNote = failedDeps.length ? `\n\nThese covered items FAILED; their work is not in the code. Do not report GAPs for them (the queue tracks them): ${failedDeps.map((o) => `${o.id} (${String(state.failed[o.key]).slice(0, 120)})`).join("; ")}` : "";
 	const prior = join(repo, DIR, "notes", `${item.repairParent?.id ?? item.id}.md`);
-	const previous = existsSync(prior) ? `\n\nPrevious attempt and manager diagnosis (evidence, not permission to expand scope):\n${readFileSync(prior, "utf8").slice(-12000)}` : "";
+	const previous = existsSync(prior) ? priorNotes(readFileSync(prior, "utf8")) : "";
 	// What its prerequisites declared they produce must be in this checkout before a worker is spent on it.
 	const missingInputs = deps.filter((o) => state.done[o.key] && !state.released?.[o.key]).flatMap((o) => (o.produces ?? []).filter((p) => !existsSync(join(wt, p))).map((p) => `${p} (from ${o.id})`));
 	let t = missingInputs.length ? { status: "ok", reply: "", err: "" } : await turn(itemPrompt(c, item) + depNote + failedNote + previous, c.itemMinutes, onActivity, item.check ? "verification" : "coding");

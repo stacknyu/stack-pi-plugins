@@ -1,5 +1,9 @@
 # pi-flow changelog
 
+## 1.11.4
+
+- A retried worker always sees every "Answer from the user" for its item in full. Only the last 12,000 characters of its notes were passed, so after a long attempt log an owner's answer could drop out and the item blocked on the same question again.
+
 ## 1.11.3
 
 - A worker's edits to the running task's own files (`.tasks/<task>/`: brief, rules, questions, items) are undone before the item is judged, even when `allowedPaths` lists them. Evidence appended to the brief changed the task's approval and silently turned the automatic manager off. Workers are told to put evidence in their reply instead.
