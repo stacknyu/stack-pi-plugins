@@ -1,5 +1,9 @@
 # pi-check changelog
 
+## 1.2.4
+
+- Type-check failures that name an absolute path (a dependency's file in `node_modules`) are recognised as the same failure in every worktree. Each worktree's root was part of the failure ID, so a pre-existing base failure counted as new and failed unrelated items.
+
 ## 1.2.3
 
 - The `pi-check` command is installed again: npm 11 dropped the `./cli.mjs` bin path from 1.2.2.

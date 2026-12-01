@@ -398,13 +398,16 @@ const adapter = {
 			}
 			const r = await runProc({ cmd, args, cwd, env, signal, nice, timeoutMs });
 			const errs = [];
+			// Messages can name absolute paths (a dependency's file): this checkout's root differs per worktree, so it
+			// would make the same base failure look new in every worktree.
+			const local = (x) => x.split(`${rc.abs}/`).join("");
 			for (const line of `${r.stdout}\n${r.stderr}`.split("\n")) {
 				const m = line.match(/^(.+?)\((\d+),(\d+)\): error (TS\d+): (.*)$/);
-				if (m) errs.push({ file: toRepo(m[1]), line: Number(m[2]), code: m[4], msg: m[5] });
+				if (m) errs.push({ file: toRepo(m[1]), line: Number(m[2]), code: m[4], msg: local(m[5]) });
 				else {
 					const g = line.match(/^error (TS\d+): (.*)$/);
-					if (g) errs.push({ file: "", line: 0, code: g[1], msg: g[2] });
-					else if (/^\s{2,}\S/.test(line) && errs.length) errs[errs.length - 1].msg += ` ${line.trim()}`;
+					if (g) errs.push({ file: "", line: 0, code: g[1], msg: local(g[2]) });
+					else if (/^\s{2,}\S/.test(line) && errs.length) errs[errs.length - 1].msg += ` ${local(line.trim())}`;
 				}
 			}
 			if (errs.length) fail(u, errs.map((e) => ({ id: `${e.file}:${e.code}:${e.msg}`, title: `${e.file}${e.line ? `:${e.line}` : ""} ${e.code} ${e.msg}`, output: "" })), `${r.stdout}`.slice(-20000));
