@@ -1632,6 +1632,26 @@ async function runChecks(c, cwd) {
 	return undefined;
 }
 
+/** Carry a worktree's work (commits and uncommitted changes) onto the branch tip, leaving it uncommitted there.
+ * Returns the new base, or the old one, with the work untouched, when the tip has not moved or it conflicts. */
+export async function onLatest(wt, repo, branch, base) {
+	const tip = (await git(repo, "rev-parse", branch)).out.trim();
+	if (!tip || tip === base) return base;
+	await git(wt, "add", "-A");
+	const staged = (await git(wt, "diff", "--cached", "--quiet")).code !== 0;
+	if (staged && (await git(wt, "commit", "-q", "--no-verify", "-m", "pi-flow: work in progress")).code !== 0) {
+		await git(wt, "reset", "-q");
+		return base;
+	}
+	if ((await git(wt, "rebase", tip)).code !== 0) {
+		await git(wt, "rebase", "--abort");
+		await git(wt, "reset", "-q", base);
+		return base;
+	}
+	await git(wt, "reset", "-q", tip);
+	return tip;
+}
+
 async function judge(c, cwd, base, reply, item = {}) {
 	if (item.check) {
 		const gaps = reply.split("\n").filter((l) => /^\s*GAP:\s*\S/.test(l));
@@ -1903,6 +1923,9 @@ async function workItem(ctx, slot, wt, item) {
 		}
 		setDoing("runner: checking scope, size and checks");
 		save();
+		// Items merged while this one ran (a fix, a removed export) belong in its checks: judged on the base it
+		// started from, it failed on problems the branch had already solved.
+		if (!solo) base = await onLatest(wt, repo, branch, base);
 		return judge(c, wt, base, t.reply, item);
 	};
 	// Out of time with work in progress: one shorter turn in the same session to finish, instead of losing the work.

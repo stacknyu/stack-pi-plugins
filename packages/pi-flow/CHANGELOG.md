@@ -1,5 +1,9 @@
 # pi-flow changelog
 
+## 1.11.5
+
+- Before an item is judged, its work moves onto the branch tip, so its checks include items merged while it ran. Judged on the base it started from, an item failed on problems the branch had already fixed (a launcher fix, an export another item removed) and needed a retry. A conflict leaves the work where it was; the merge step's conflict handling still applies.
+
 ## 1.11.4
 
 - A retried worker always sees every "Answer from the user" for its item in full. Only the last 12,000 characters of its notes were passed, so after a long attempt log an owner's answer could drop out and the item blocked on the same question again.

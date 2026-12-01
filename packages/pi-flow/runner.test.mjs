@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, realpa
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULTS, transient, priorNotes, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
+import { DEFAULTS, transient, priorNotes, onLatest, boosted, straysIn, killStrays, parseQueue, itemConfig, piTurn, webTurn, applyControl, checksText, checkLine, dependencyGraph, orderQueue, areasOverlap, webClient, deleteSessions, main, loadJson, saveJson, notifyRunner, allItems, validateRecovery, pidAlive, widenable, mentionedPaths, reworkable, planGapJobs, admissionProblem, reopenDependents, runReport, checkOwners } from "./runner.mjs";
 
 const item = (tags = "") => parseQueue(`- [ ] A01 — Edit one file. Done when: tested. [areas: src/a] ${tags}`)[0];
 const model = { provider: "example", id: "small", reasoning: false, cost: { input: 1, output: 2 } };
@@ -1256,4 +1256,33 @@ test("a retried worker sees every user answer even when long attempt logs push i
 	assert.ok(seen.length < notes.length);
 	const short = "# A01\n\n## Answer from the user\nUse the sandbox key.\n";
 	assert.equal((priorNotes(short).match(/Use the sandbox key/g) ?? []).length, 1);
+});
+
+test("before judging, an item's work moves onto items merged meanwhile; a conflict leaves it where it was", async (t) => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-flow-latest-"));
+	t.after(() => rmSync(dir, { recursive: true, force: true }));
+	const repo = join(dir, "repo"), wt = join(dir, "wt");
+	const sh = (cwd, ...a) => execFileSync("git", a, { cwd, encoding: "utf8" }).trim();
+	mkdirSync(repo);
+	sh(repo, "init", "-q", "-b", "main");
+	sh(repo, "config", "user.email", "t@example.test"); sh(repo, "config", "user.name", "t");
+	writeFileSync(join(repo, "a.txt"), "a\n"); writeFileSync(join(repo, "shared.txt"), "one\n");
+	sh(repo, "add", "-A"); sh(repo, "commit", "-qm", "base");
+	const base = sh(repo, "rev-parse", "HEAD");
+	sh(repo, "worktree", "add", "-q", "--detach", wt, base);
+	writeFileSync(join(wt, "item.txt"), "item work\n");
+	writeFileSync(join(repo, "fix.txt"), "merged meanwhile\n");
+	sh(repo, "add", "-A"); sh(repo, "commit", "-qm", "other item");
+	const tip = sh(repo, "rev-parse", "HEAD");
+	assert.equal(await onLatest(wt, repo, "main", base), tip);
+	assert.equal(sh(wt, "rev-parse", "HEAD"), tip);
+	assert.ok(existsSync(join(wt, "fix.txt")));
+	assert.equal(readFileSync(join(wt, "item.txt"), "utf8"), "item work\n");
+	assert.match(sh(wt, "status", "--porcelain"), /item\.txt/);
+	writeFileSync(join(wt, "shared.txt"), "item edit\n");
+	writeFileSync(join(repo, "shared.txt"), "other edit\n");
+	sh(repo, "add", "-A"); sh(repo, "commit", "-qm", "conflicting item");
+	assert.equal(await onLatest(wt, repo, "main", tip), tip);
+	assert.equal(sh(wt, "rev-parse", "HEAD"), tip);
+	assert.equal(readFileSync(join(wt, "shared.txt"), "utf8"), "item edit\n");
 });
