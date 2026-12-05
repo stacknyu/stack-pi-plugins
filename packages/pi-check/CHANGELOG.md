@@ -1,6 +1,6 @@
 # pi-check changelog
 
-## Unreleased
+## 1.3.0
 
 - Runs on Windows: check commands go through Git for Windows' bash, tools are found by their `.exe`/`.cmd` names, Python virtualenvs in `Scripts/`, and timed-out checks end with their process tree.
 - Installs as a Claude Code plugin; `/check` runs the CLI.
