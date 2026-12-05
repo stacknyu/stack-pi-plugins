@@ -1,6 +1,6 @@
 # pi-flow changelog
 
-## Unreleased
+## 1.12.0
 
 - **Shared task documents are cached.** The task's brief, rules and questions are put at the very start of every worker prompt, the same bytes for every worker, so the provider caches them once for the whole queue and workers spend no turns opening them. AGENTS.md is left to the harness; files over 60,000 characters are still read by the worker. The item's own line now comes last.
 - **Tokens and cost are tracked.** `/queue status` shows the run's model turns, input (and the share read from cache), cache writes, output and cost; `/queue log <id>` shows the item's. They are read from Pi's session files, where every reply carries its usage and its catalog cost; a session is read again only when it grew.
