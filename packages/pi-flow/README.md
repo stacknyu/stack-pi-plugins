@@ -26,6 +26,24 @@ pi install npm:@stacknyu/pi-flow
 
 Reload Pi. This installs only pi-flow. pi-check is optional: install it separately with `pi install npm:@stacknyu/pi-check` if wanted. Update only this plugin with `pi update npm:@stacknyu/pi-flow`, or remove it with `pi remove npm:@stacknyu/pi-flow`. See the [repository README](https://github.com/stacknyu/stack-pi-plugins#readme) for publication status, migration, local development and release procedures.
 
+## Claude Code
+
+pi-flow also installs as a Claude Code plugin. Workers, `[check]` items and the automatic manager then run as `claude -p`:
+
+```
+/plugin marketplace add stacknyu/stack-pi-plugins
+/plugin install pi-flow@stacknyu
+```
+
+- `/task <what you want>` plans in the chat. The planner sees the Claude models with their prices (input, output, cache read, cache write); if you have not named a model family, its first question asks which to use. `/task resume <slug>` continues planning.
+- `/queue` shows where the queue stands, with tokens and cost. `/queue usage` lists them per item; `/queue log <id>`, `start`, `stop`, `pause`, `retry`, `answer <ids> <text>`, `skip`, `parallel <n>` work as in Pi.
+- Workers may edit files and run Bash without asking; the runner still enforces allowed paths, size limits and checks.
+- Needs a signed-in `claude` on your PATH (or set `claudeCommand` in `.pi-queue/config.json`) and Node 22.19+. Install pi-check the same way (`/plugin install pi-check@stacknyu`) and run `/check install-shims` once, so items use the shared broker.
+
+## Windows
+
+pi-flow and pi-check run on Windows as well as macOS and Linux. Install [Git for Windows](https://git-scm.com/download/win): every shell line (checks, setup, the runner) runs through its bash, as in Claude Code. If bash is not found next to `git`, set `CLAUDE_CODE_GIT_BASH_PATH` to `bash.exe`. `pi` and `claude` are found as `.exe` or npm `.cmd` files. Two extras stay off on Windows: stopping processes a worker left running in its worktree, and keep-awake (macOS only).
+
 ## The workflow
 
 **1. Set up the repo, once.** Run `/task setup`. It takes a few minutes and does four things:
@@ -183,4 +201,5 @@ From the collection root, `pnpm test` exercises the broker, parsing, installatio
 
 - Pi (tested with 1.5.0, terminal or Pi Web), Node 22.19+, `git`
 - Pi Web is optional, found automatically when running (`piWebUrl` to point at one; `PI_WEB_PASSWORD` if it has a password)
-- `pi` on your login shell's PATH (or set `piCommand`)
+- `pi` on your login shell's PATH (or set `piCommand`); for Claude Code, a signed-in `claude` instead (or `claudeCommand`)
+- macOS, Linux or Windows (with Git for Windows)

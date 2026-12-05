@@ -77,6 +77,7 @@ pi-flow and pi-check also install as Claude Code plugins, from this repository's
 - `/queue` shows where the queue stands; `/queue usage` shows tokens (input, cache reads and writes, output) and cost per item. `/queue log <id>`, `start`, `stop`, `retry`, `answer` work as in Pi.
 - `/check` runs pi-check; run `/check install-shims` once per machine so queue items use the shared broker.
 - Workers, `[check]` items and the automatic manager run as `claude -p` with edits and Bash allowed; the runner still enforces allowed paths, size limits and checks. Node 22.19 or newer and a signed-in `claude` on your PATH are needed.
+- Windows works too: install Git for Windows (shell lines run through its bash; `CLAUDE_CODE_GIT_BASH_PATH` points at another `bash.exe`).
 
 ## Native CLI and Pi Web compatibility
 

@@ -18,6 +18,21 @@ pi install npm:@stacknyu/pi-check   # then reload Pi / Pi Web
 
 This installs only pi-check; pi-flow is not required. Update only this plugin with `pi update npm:@stacknyu/pi-check`, or remove it with `pi remove npm:@stacknyu/pi-check`. See the [repository README](https://github.com/stacknyu/stack-pi-plugins#readme) for publication status, migration, local development and release procedures. The first check starts the broker. It runs in the background and stops after 3 idle hours.
 
+## Claude Code
+
+pi-check also installs as a Claude Code plugin:
+
+```
+/plugin marketplace add stacknyu/stack-pi-plugins
+/plugin install pi-check@stacknyu
+```
+
+Claude Code has no `check` tool: use `/check run` (or `/check run all`, `/check status`, `/check baseline`). Run `/check install-shims` once per machine so pi-flow's Claude Code workers find the broker; their prompts then name the exact command.
+
+## Windows
+
+pi-check runs on Windows as well as macOS and Linux. Install [Git for Windows](https://git-scm.com/download/win): every shell line (check commands, shims) runs through its bash, as in Claude Code. If bash is not found next to `git`, set `CLAUDE_CODE_GIT_BASH_PATH` to `bash.exe`. Tools are found by their `.exe`/`.cmd` names and Python virtualenvs in `Scripts/`.
+
 ## Use
 
 **Agents** use the `check` tool. They also get a prompt rule that asks them to use it instead of running `go test`, `pytest` or `vitest` in bash. If they run those anyway:
@@ -121,4 +136,4 @@ pi-flow uses pi-check automatically when both are installed. Queue checks go thr
 - **Tests that write into the repo** (a data dir that isn't git-ignored) change their own inputs. pi-check notices and stops running them ahead of time. Git-ignore that dir, or add it to `ignore`.
 - **Timeouts are never cached.** A Go test that hits its timeout is reported, with a hint to raise `timeout`, and runs again next time.
 - State lives in `.pi-check/` in the main checkout (kept out of git automatically): `cache/`, `known.json`, `state.json`, `broker.log`.
-- The collection requires Node 22.19+, Pi, git, and the tools your projects already use. macOS and Linux; tested with Pi 1.5.0.
+- The collection requires Node 22.19+, Pi, git, and the tools your projects already use. macOS, Linux and Windows (with Git for Windows); tested with Pi 1.5.0. Also installs in Claude Code.
