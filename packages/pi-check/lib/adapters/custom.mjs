@@ -1,5 +1,5 @@
 // Custom checks from pi-check.json: { name, cwd, cmd, inputs: [globs, repo-relative], timeout, env, parallel }
-import { cleanEnv, matchAny, parseDuration, runProc, sha } from "../util.mjs";
+import { SH, cleanEnv, matchAny, parseDuration, runProc, sha } from "../util.mjs";
 
 const adapter = {
 	lang: "custom",
@@ -24,7 +24,7 @@ const adapter = {
 	async run({ rc, project, units, signal, nice, threads }) {
 		const c = project.meta;
 		const env = cleanEnv({ ...(c.env ?? {}), PI_CHECK_BYPASS: "1", GOMAXPROCS: String(threads), GOFLAGS: `${process.env.GOFLAGS ?? ""} -p=1`.trim() });
-				const r = await runProc({ cmd: "/bin/sh", args: ["-c", c.cmd], cwd: rc.path(project.dir), env, signal, nice, timeoutMs: parseDuration(c.timeout, 30 * 60000) });
+				const r = await runProc({ cmd: SH, args: ["-c", c.cmd], cwd: rc.path(project.dir), env, signal, nice, timeoutMs: parseDuration(c.timeout, 30 * 60000) });
 		const out = `${r.stdout}${r.stderr ? `\n${r.stderr}` : ""}`.trim();
 		const u = units[0];
 		const results = new Map([[u.target, r.code === 0 ? { status: "pass", failures: [], passed: 1, output: out.slice(-20000) } : { status: r.killed ? "error" : "fail", failures: [{ id: `custom:${c.name}:${sha(out.split(rc.abs).join("<checkout>")).slice(0, 16)}`, title: `${c.name} failed (exit ${r.code})`, output: out.slice(-6000) }], output: out.slice(-20000) }]]);

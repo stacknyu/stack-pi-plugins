@@ -117,7 +117,8 @@ function hasSection(rc, file, re) {
 }
 
 function pythonCmd(rc, project) {
-	const tries = [joinRel(project.dir, ".venv/bin/python"), joinRel(project.dir, "venv/bin/python"), ".venv/bin/python", "venv/bin/python"];
+	const exe = process.platform === "win32" ? "Scripts/python.exe" : "bin/python";
+	const tries = [joinRel(project.dir, `.venv/${exe}`), joinRel(project.dir, `venv/${exe}`), `.venv/${exe}`, `venv/${exe}`];
 	for (const t of tries) {
 		for (const base of [rc.abs, rc.main]) {
 			const p = t === "." ? base : join(base, t);
@@ -223,7 +224,7 @@ const adapter = {
 			mkdirSync(tmpDir, { recursive: true });
 			const xml = join(tmpDir, `pytest-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.xml`);
 			// a project venv's python first; otherwise a pytest on PATH (it knows its own interpreter)
-			const runner = py[0].includes("/.venv/") || py[0].includes("/venv/") || py.length > 1 || !which("pytest") ? [...py, "-m", "pytest"] : [which("pytest")];
+			const runner = /[\\/]\.?venv[\\/]/.test(py[0]) || py.length > 1 || !which("pytest") ? [...py, "-m", "pytest"] : [which("pytest")];
 			const args = [...runner.slice(1), "-q", "-p", "no:cacheprovider", "-o", "junit_family=xunit1", `--junitxml=${xml}`, ...(opts?.args ?? []), ...units.map((u) => relFromProject(u.target))];
 			const r = await runProc({ cmd: runner[0], args, cwd, env, signal, nice, timeoutMs });
 			let text = "";

@@ -9,7 +9,7 @@
   "repository": { "type": "git", "url": "git+https://github.com/stacknyu/stack-pi-plugins.git", "directory": "packages/pi-flow" },
   "homepage": "https://github.com/stacknyu/stack-pi-plugins/tree/main/packages/pi-flow#readme",
   "bugs": { "url": "https://github.com/stacknyu/stack-pi-plugins/issues" },
-  "files": ["extension.ts", "runner.mjs", "setup.mjs", "supervisor.mjs", "skills", "CHANGELOG.md"],
+  "files": ["extension.ts", "claude.mjs", "runner.mjs", "setup.mjs", "supervisor.mjs", "skills", "CHANGELOG.md"],
   "keywords": [
     "pi-package"
   ],

@@ -10,6 +10,7 @@ One broker per repo runs every test, type check and lint for all sessions and wo
 ## Running checks
 
 - Use the `check` tool, not `go test` / `pytest` / `vitest` / `tsc` / `eslint` / `ruff` in bash.
+  - In Claude Code there is no `check` tool: run `/check run` or, from Bash, the pi-check CLI's `run` (pi-flow workers get its full path). Run `/check install-shims` once per machine so pi-flow finds the broker.
   - Default scope: what your changes affect, compared with the base branch.
   - `scope: "all"`: everything.
   - `files: [...]`: only checks that depend on those files.

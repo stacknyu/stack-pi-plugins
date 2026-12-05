@@ -12,7 +12,7 @@ import go, { goGraph } from "./adapters/go.mjs";
 import python from "./adapters/python.mjs";
 import ts from "./adapters/ts.mjs";
 import { RootCtx, kindOptions, loadConfig, rootLockfiles } from "./repo.mjs";
-import { adoptLoginPath, cleanEnv, CPUS, FileHasher, STATE_DIR, VERSION, baseOf, dirOf, ensureDir, fmtMs, git, headLines, isUnder, loadJson, logTo, normRel, parseDuration, pidAlive, repoRoots, runProc, sha, tailLines, writeJson } from "./util.mjs";
+import { SH, adoptLoginPath, cleanEnv, CPUS, FileHasher, STATE_DIR, VERSION, baseOf, dirOf, ensureDir, fmtMs, git, headLines, isUnder, loadJson, logTo, normRel, parseDuration, pidAlive, repoRoots, runProc, sha, tailLines, writeJson } from "./util.mjs";
 
 export const ADAPTERS = { go, ts, python, custom };
 const IGNORE_EVENT = /(^|\/)(\.git|node_modules|\.pi-queue|\.pi-check|\.pi-flow|dist|build|coverage|\.next|\.nuxt|\.turbo|\.cache|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.venv|venv|target|\.tox)(\/|$)|\.tsbuildinfo$|~$|\.swp$/;
@@ -763,7 +763,7 @@ export class Broker {
 		// A broker-owned shell already holds a CPU lease. Nested shims execute inside that
 		// lease rather than requesting a second slot and deadlocking maxJobs=1.
 		const env = cleanEnv({ CI: "1", FORCE_COLOR: "0", NO_COLOR: "1", PY_COLORS: "0", ...t.exec.env, PI_CHECK_BYPASS: "1", GOMAXPROCS: String(threads), GOFLAGS: `${t.exec.env?.GOFLAGS ?? process.env.GOFLAGS ?? ""} -p=1`.trim() });
-		const r = await runProc({ cmd: "/bin/sh", args: ["-c", t.exec.cmd], cwd: rc.path(t.exec.cwdRel), env, signal: job.ac.signal, nice, timeoutMs: parseDuration(this.config.execTimeout, 45 * 60000), maxBytes: 2 * 1024 * 1024 });
+		const r = await runProc({ cmd: SH, args: ["-c", t.exec.cmd], cwd: rc.path(t.exec.cwdRel), env, signal: job.ac.signal, nice, timeoutMs: parseDuration(this.config.execTimeout, 45 * 60000), maxBytes: 2 * 1024 * 1024 });
 		if (job.ac.signal.aborted) {
 			if (this.inflight.get(t.key) === t) this.inflight.delete(t.key);
 			if (t.waiters.length) {

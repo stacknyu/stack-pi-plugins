@@ -3,7 +3,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { kindOptions, rootLockfiles } from "../repo.mjs";
-import { cleanEnv, baseOf, dirOf, findBin, isUnder, joinRel, loadJsonc, matchAny, normRel, parseDuration, parseJsonc, runProc, sha } from "../util.mjs";
+import { SH, cleanEnv, baseOf, dirOf, findBin, isUnder, joinRel, loadJsonc, matchAny, normRel, parseDuration, parseJsonc, runProc, sha } from "../util.mjs";
 
 const SRC_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".vue", ".svelte"];
 const LINT_EXT = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|vue)$/;
@@ -380,7 +380,7 @@ const adapter = {
 			let cmd;
 			let args;
 			if (opts?.cmd) {
-				cmd = "/bin/sh";
+				cmd = SH;
 				args = ["-c", opts.cmd];
 			} else {
 				let tool = project.meta.tsc ?? "tsc";

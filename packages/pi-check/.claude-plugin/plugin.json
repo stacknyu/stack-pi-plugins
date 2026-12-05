@@ -1,0 +1,7 @@
+{
+  "name": "pi-check",
+  "version": "1.2.4",
+  "description": "One shared, cached check runner per repo (Go, TypeScript, Python) for every session and worktree.",
+  "license": "MIT",
+  "repository": "https://github.com/stacknyu/stack-pi-plugins"
+}

@@ -233,15 +233,44 @@ export const matchAny = (globs, relPath) => (globs ?? []).some((g) => matchGlob(
 
 // ---------- processes ----------
 
+export const WIN = process.platform === "win32";
+/** Git for Windows' bash: on Windows every shell line runs through it, as in Claude Code. */
+export function gitBash() {
+	if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return process.env.CLAUDE_CODE_GIT_BASH_PATH;
+	const where = spawnSync("where", ["git"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
+	for (const git of where.split(/\r?\n/).filter(Boolean)) {
+		const bash = join(dirname(dirname(git.trim())), "bin", "bash.exe");
+		if (existsSync(bash)) return bash;
+	}
+	return "bash.exe";
+}
+/** Ends a process and everything it started (its process group; on Windows its process tree). */
+export function killTree(pid, sig = "SIGTERM") {
+	if (WIN) { spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }); return; }
+	try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
+}
+/** spawn, except that Windows .cmd shims (what npm installs) need cmd.exe and quoted arguments. */
+export function spawnBin(file, args, opts) {
+	if (WIN && /\.(cmd|bat)$/i.test(file)) return spawn(`"${file}"`, args.map((a) => `"${String(a).replace(/"/g, '""')}"`), { ...opts, shell: true, windowsHide: true });
+	return spawn(file, args, { ...opts, windowsHide: true });
+}
+/** The shell for check commands: /bin/sh, or Git bash on Windows. */
+export const SH = WIN ? gitBash() : "/bin/sh";
+
+
 export function which(cmd, { skipDir, pathEnv = process.env.PATH ?? "" } = {}) {
 	if (isAbsolute(cmd)) return existsSync(cmd) ? cmd : undefined;
+	// Windows runs only files with a PATHEXT extension (.exe, .cmd…); an extensionless npm shim is a sh script
+	const exts = WIN && !/\.[a-z0-9]+$/i.test(cmd) ? (process.env.PATHEXT || ".EXE;.CMD;.BAT").toLowerCase().split(";").filter(Boolean) : [""];
 	for (const d of pathEnv.split(delimiter)) {
 		if (!d || (skipDir && resolve(d) === resolve(skipDir))) continue;
-		const p = join(d, cmd);
-		try {
-			accessSync(p, constants.X_OK);
-			if (statSync(p).isFile()) return p;
-		} catch {}
+		for (const ext of exts) {
+			const p = join(d, cmd + ext);
+			try {
+				accessSync(p, constants.X_OK);
+				if (statSync(p).isFile()) return p;
+			} catch {}
+		}
 	}
 	return undefined;
 }
@@ -257,13 +286,13 @@ export function findBin(name, absDir, stopAt, alsoTry = []) {
 	}
 	for (const extra of alsoTry) if (extra) tryDirs.push(extra);
 	for (const dir of tryDirs) {
-		const p = join(dir, "node_modules", ".bin", name);
+		const p = join(dir, "node_modules", ".bin", WIN ? `${name}.cmd` : name);
 		if (existsSync(p)) return p;
 	}
 	return undefined;
 }
 
-export const NICE = which("nice");
+export const NICE = WIN ? undefined : which("nice");
 export const IONICE = process.platform === "linux" ? which("ionice") : undefined;
 export const TASKPOLICY = process.platform === "darwin" ? which("taskpolicy") ?? (existsSync("/usr/sbin/taskpolicy") ? "/usr/sbin/taskpolicy" : undefined) : undefined;
 
@@ -280,7 +309,7 @@ export function runProc({ cmd, args = [], cwd, env, signal, timeoutMs, nice = 10
 			: nice && NICE ? [NICE, "-n", String(nice), cmd, ...args] : [cmd, ...args];
 		let child;
 		try {
-			child = spawn(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+			child = spawnBin(argv[0], argv.slice(1), { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		} catch (e) {
 			resolveP({ code: 127, stdout: "", stderr: String(e?.message ?? e), killed: false, ms: 0 });
 			return;
@@ -305,13 +334,9 @@ export function runProc({ cmd, args = [], cwd, env, signal, timeoutMs, nice = 10
 		const kill = () => {
 			if (killed) return;
 			killed = true;
-			try {
-				process.kill(-child.pid, "SIGTERM");
-			} catch {}
+			killTree(child.pid, "SIGTERM");
 			killTimer = setTimeout(() => {
-				try {
-					process.kill(-child.pid, "SIGKILL");
-				} catch {}
+				killTree(child.pid, "SIGKILL");
 			}, 3000).unref();
 		};
 		const onAbort = () => kill();
@@ -340,6 +365,7 @@ export function cleanEnv(extra = {}) {
 
 /** PATH as the user's login shell sets it (Homebrew, Go, pyenv…), merged into this process once. */
 export function adoptLoginPath() {
+	if (WIN) return; // Git bash reports a POSIX PATH that Windows programs cannot use
 	const sh = process.env.SHELL || "/bin/sh";
 	try {
 		const r = spawnSync(sh, ["-lc", 'printf "%s" "$PATH"'], { encoding: "utf8", timeout: 8000 });

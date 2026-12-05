@@ -7,7 +7,7 @@
 // scope, size and the check commands. Passing items are rebased onto the branch, re-checked,
 // and fast-forwarded in one at a time. Failed work is kept on queue-failed/<id>.
 import { spawn, execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, rmSync, cpSync, openSync, closeSync, renameSync, lstatSync, readlinkSync, realpathSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, rmSync, cpSync, openSync, closeSync, renameSync, lstatSync, readlinkSync, realpathSync, symlinkSync, statSync } from "node:fs";
 import { join, isAbsolute, basename, dirname, posix } from "node:path";
 import { totalmem, freemem, homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
@@ -81,6 +81,8 @@ export const DEFAULTS = {
 	// Background pi (no Pi Web): "rpc" keeps ONE pi process per worktree slot and reuses it for every item and turn;
 	// "json" starts a new pi process for every turn (the old behaviour, much heavier).
 	workerMode: "rpc",
+	harness: "pi", // "claude": workers run as Claude Code (`claude -p`) instead of Pi; Pi Web is not used
+	claudeCommand: "", // path to the claude binary when it is not on PATH
 	workerMcp: false, // MCP servers in item workers (each worker connects all of them; some start browsers). Off by default
 	workerRecycle: 20, // a slot's pi process is restarted after this many item sessions, to bound memory growth
 	subagents: false, // let item workers start subagents (each is another pi process). Off: parallel items already use the machine
@@ -100,11 +102,32 @@ export const DEFAULTS = {
 
 // ---------- helpers ----------
 
-export const LOGIN_SHELL = process.env.SHELL || (existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/bash");
+const WIN = process.platform === "win32";
+/** Git for Windows' bash: on Windows every shell line runs through it, as in Claude Code. */
+export function gitBash() {
+	if (process.env.CLAUDE_CODE_GIT_BASH_PATH) return process.env.CLAUDE_CODE_GIT_BASH_PATH;
+	const where = spawnSync("where", ["git"], { encoding: "utf8", windowsHide: true }).stdout ?? "";
+	for (const git of where.split(/\r?\n/).filter(Boolean)) {
+		const bash = join(dirname(dirname(git.trim())), "bin", "bash.exe");
+		if (existsSync(bash)) return bash;
+	}
+	return "bash.exe";
+}
+/** Ends a process and everything it started (its process group; on Windows its process tree). */
+export function killTree(pid, sig = "SIGTERM") {
+	if (WIN) { spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }); return; }
+	try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch {} }
+}
+/** spawn, except that Windows .cmd shims (what npm installs) need cmd.exe and quoted arguments. */
+export function spawnBin(file, args, opts) {
+	if (WIN && /\.(cmd|bat)$/i.test(file)) return spawn(`"${file}"`, args.map((a) => `"${String(a).replace(/"/g, '""')}"`), { ...opts, shell: true, windowsHide: true });
+	return spawn(file, args, { ...opts, windowsHide: true });
+}
+export const LOGIN_SHELL = WIN ? gitBash() : process.env.SHELL || (existsSync("/bin/zsh") ? "/bin/zsh" : "/bin/bash");
 
 export function run(cwd, file, args, { timeoutMs = 300_000, env } = {}) {
 	return new Promise((resolve) => {
-		const child = execFile(file, args, { cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+		const child = execFile(file, args, { cwd, env, timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (err, stdout, stderr) => {
 			const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
 			resolve({ code, out: `${stdout ?? ""}${stderr ?? ""}` });
 		});
@@ -848,13 +871,27 @@ export async function treeIsClean(cwd) {
 
 // ---------- prompts ----------
 
-function itemPrompt(c, item) {
-	if (item.check) return checkPrompt(c, item);
-	return `You are doing ONE list item, unattended. Nobody can answer questions. You may be in your own git worktree while other items run in parallel in other worktrees. A script checks your work when you stop; it alone decides whether the work is kept.
+/** The task documents every worker must read, inlined at the very start of its prompt. The same bytes lead every
+ *  worker's prompt, so the provider caches them once for the whole queue, and workers spend no turns opening them.
+ *  AGENTS.md and CLAUDE.md are left out: the harness already loads them. Files over the cap are left to read. */
+export function sharedContext(repo, c, max = 60_000) {
+	let out = "", used = 0;
+	for (const rel of new Set(String(c.readFirst ?? "").match(/[\w./-]+\.md\b/g) ?? [])) {
+		if (/^(AGENTS|CLAUDE)\.md$/i.test(rel)) continue;
+		let text;
+		try { text = readFileSync(join(repo, rel), "utf8").trim(); } catch { continue; }
+		if (!text || used + text.length > max) continue;
+		used += text.length;
+		out += `\n\n===== ${rel} =====\n${text}`;
+	}
+	return out ? `Task documents, already loaded for you (do not open these files again):${out}\n\n===== end of task documents =====\n\n` : "";
+}
 
-ITEM: ${item.line}
+function itemPrompt(c, item, shared = "") {
+	if (item.check) return shared + checkPrompt(c, item);
+	return `${shared}You are doing ONE list item, unattended. Nobody can answer questions. You may be in your own git worktree while other items run in parallel in other worktrees. A script checks your work when you stop; it alone decides whether the work is kept. Your item is at the end of this message.
 
-Read first: ${c.readFirst}.
+Read first: ${c.readFirst}${shared ? " (the task documents above are already loaded)" : ""}.
 
 Rules (the script enforces the first two and throws away the whole change if broken):
 - Change only files under: ${c.allowedPaths.join(", ")}.
@@ -876,7 +913,9 @@ ${c.subagents === true ? "- You may use subagents to read, search and research. 
   Prefer the plan's rules and the existing code's conventions over asking; only real gaps are BLOCKED.
 - Stop every dev server, emulator, simulator, watcher or other background process you start before you reply. Never leave anything running.
 - DONE means every condition in "Done when" now holds because of your change. Never keep the old implementation, deliver only part of the item, or replace the change with an explanation or documentation and call that DONE. If the whole item does not fit the limits, reply NEEDS; if it truly cannot be done, reply BLOCKED with the evidence.
-- When finished, reply: DONE, then each changed file with one sentence.`;
+- When finished, reply: DONE, then each changed file with one sentence.
+
+ITEM: ${item.line}`;
 }
 
 // ---------- rework: change the item, not just run it again ----------
@@ -1046,12 +1085,16 @@ Fix only that, without dropping any part of the item: the item's "Done when" mus
 // ---------- running pi ----------
 
 export async function resolvePi(c) {
-	if (c.piCommand) return c.piCommand;
-	const r = await run(process.cwd(), LOGIN_SHELL, ["-lc", "command -v pi"]);
-	return r.out.trim().split("\n").pop() || "pi";
+	const claude = c.harness === "claude";
+	if (claude ? c.claudeCommand : c.piCommand) return claude ? c.claudeCommand : c.piCommand;
+	const name = claude ? "claude" : "pi";
+	// Windows: the .exe or npm's .cmd shim, as a Windows path (bash finds the extensionless sh shim first)
+	const r = await run(process.cwd(), LOGIN_SHELL, ["-lc", WIN ? `for n in ${name}.exe ${name}.cmd; do p=$(command -v $n) && exec cygpath -w "$p"; done` : `command -v ${name}`]);
+	return r.out.trim().split(/\r?\n/).pop() || name;
 }
 
 async function loginEnv() {
+	if (WIN) return { ...process.env }; // Git bash reports a POSIX PATH that Windows programs cannot use
 	const r = await run(process.cwd(), LOGIN_SHELL, ["-lc", 'printf %s "$PATH"']);
 	return { ...process.env, PATH: r.out.trim() || process.env.PATH };
 }
@@ -1072,6 +1115,7 @@ function textOf(message) {
 /** One `pi --mode json` run. Reports live activity through onActivity(text).
  *  Resolves { status: ok|timeout|stopped|error, reply, err, code }. */
 function piTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity = () => {}) {
+	if (ctx.c.harness === "claude") return claudeTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity);
 	const { c, pi, env, stopRequested } = ctx;
 	return new Promise((resolve) => {
 		// item sessions live in .pi-queue/sessions: easy to open (/queue open <id>, pi --session <file>) and to delete
@@ -1081,7 +1125,7 @@ function piTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity = () => {
 		if (c.thinking) args.push("--thinking", c.thinking);
 		if (ctx.manager) args.push("--no-tools", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates");
 		args.push(prompt);
-		const child = spawn(pi, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		const child = spawnBin(pi, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
 		ctx.onWorker?.({ pid: child.pid });
 		let buf = "";
 		let raw = "";
@@ -1119,13 +1163,9 @@ function piTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity = () => {
 		const kill = (why) => {
 			if (status !== "ok") return;
 			status = why;
-			try {
-				process.kill(-child.pid, "SIGTERM");
-			} catch {}
+			killTree(child.pid, "SIGTERM");
 			killTimer = setTimeout(() => {
-				try {
-					process.kill(-child.pid, "SIGKILL");
-				} catch {}
+				killTree(child.pid, "SIGKILL");
 			}, 20_000).unref();
 		};
 		const timer = setTimeout(() => kill("timeout"), minutes * 60_000);
@@ -1141,6 +1181,87 @@ function piTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity = () => {
 			if (buf.trim()) onRecord(buf.trim());
 			if (status === "ok" && (code !== 0 || assistantError)) status = "error";
 			resolve({ status, reply: reply || raw.trim(), err: (err + assistantError).trim(), code });
+		});
+	});
+}
+
+// ---------- running an item as Claude Code ----------
+
+const CLAUDE_EFFORT = { off: "low", minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+// Workers edit and run commands without asking; the runner still enforces allowedPaths, size limits and checks.
+const CLAUDE_TOOLS = ["Bash", "Read", "Edit", "Write", "Glob", "Grep", "NotebookEdit", "TodoWrite"];
+
+export function claudeArgs(c, { sessionId, resume, manager }) {
+	const args = ["-p", "--output-format", "stream-json", "--verbose", resume ? "--resume" : "--session-id", sessionId];
+	if (c.model) args.push("--model", String(c.model).replace(/^anthropic\//, ""));
+	if (c.thinking && CLAUDE_EFFORT[c.thinking]) args.push("--effort", CLAUDE_EFFORT[c.thinking]);
+	if (manager) args.push("--tools", "");
+	else args.push("--permission-mode", "acceptEdits", "--allowedTools", ...CLAUDE_TOOLS, ...(c.subagents === true ? ["Agent"] : []));
+	if (c.workerMcp !== true) args.push("--strict-mcp-config");
+	return args;
+}
+
+/** One `claude -p` turn, same contract as piTurn. The session continues with --resume on later turns of the same
+ *  item. Each turn's usage and cost are added to .pi-queue/sessions/<id>.jsonl in Pi's format, so usage reports
+ *  read both harnesses the same way. */
+function claudeTurn(ctx, cwd, sessionId, name, prompt, minutes, onActivity = () => {}) {
+	const { c, pi, env, stopRequested } = ctx;
+	return new Promise((resolve) => {
+		let file = sessionFiles(ctx.repo, [sessionId])[sessionId];
+		const resume = !!file && readFileSync(file, "utf8").includes('"type":"claude_started"');
+		if (!file) {
+			file = newSessionFile(ctx.repo, sessionId, cwd);
+			appendFileSync(file, `${JSON.stringify({ type: "session_info", name })}\n`);
+		}
+		appendFileSync(file, `${JSON.stringify({ type: "claude_started", at: new Date().toISOString() })}\n`);
+		const { CLAUDECODE, ...childEnv } = env ?? process.env;
+		const child = spawnBin(pi, claudeArgs(c, { sessionId, resume, manager: ctx.manager }), { cwd, env: childEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+		ctx.onWorker?.({ pid: child.pid, sessionId });
+		child.stdin.on("error", () => {});
+		child.stdin.end(prompt);
+		let buf = "", raw = "", reply = "", err = "", status = "ok", resultError = "", killTimer;
+		const onRecord = (line) => {
+			let ev;
+			try { ev = JSON.parse(line); } catch { raw += `${line}\n`; return; }
+			if (ev.type === "assistant") {
+				for (const part of ev.message?.content ?? []) {
+					if (part.type === "tool_use") onActivity(describeTool(part.name === "Bash" ? "bash" : part.name, part.input));
+					else if (part.type === "text" && part.text?.trim()) reply = part.text.trim();
+				}
+			} else if (ev.type === "result") {
+				if (typeof ev.result === "string" && ev.result.trim()) reply = ev.result.trim();
+				if (ev.is_error) resultError = `claude: ${ev.api_error ? `${ev.api_error}: ` : ""}${String(ev.result ?? ev.subtype).slice(0, 300)}`;
+				const u = ev.usage ?? {};
+				const model = Object.keys(ev.modelUsage ?? {})[0] ?? c.model ?? "claude";
+				appendFileSync(file, `${JSON.stringify({ type: "message", message: { role: "assistant", provider: "anthropic", model, usage: {
+					input: u.input_tokens ?? 0, output: u.output_tokens ?? 0, cacheRead: u.cache_read_input_tokens ?? 0, cacheWrite: u.cache_creation_input_tokens ?? 0,
+					cost: { total: ev.total_cost_usd ?? 0, totalFromProvider: false } }, turns: ev.num_turns } })}\n`);
+			}
+		};
+		child.stdout.on("data", (d) => {
+			buf += d;
+			let i;
+			while ((i = buf.indexOf("\n")) >= 0) {
+				const line = buf.slice(0, i).replace(/\r$/, "");
+				buf = buf.slice(i + 1);
+				if (line.trim()) onRecord(line);
+			}
+		});
+		child.stderr.on("data", (d) => (err += d));
+		const kill = (why) => {
+			if (status !== "ok") return;
+			status = why;
+			killTree(child.pid, "SIGTERM");
+			killTimer = setTimeout(() => { killTree(child.pid, "SIGKILL"); }, 20_000).unref();
+		};
+		const timer = setTimeout(() => kill("timeout"), minutes * 60_000);
+		const poll = setInterval(() => stopRequested() && kill("stopped"), 3_000);
+		child.on("error", (e) => { status = "error"; err += String(e); });
+		child.on("close", (code) => {
+			clearTimeout(timer); clearTimeout(killTimer); clearInterval(poll);
+			if (buf.trim()) onRecord(buf.trim());
+			if (status === "ok" && (code !== 0 || resultError)) status = "error";
+			resolve({ status, reply: reply || raw.trim(), err: `${resultError} ${status === "error" ? tail(err, 5) : ""}`.trim(), code });
 		});
 	});
 }
@@ -1162,7 +1283,7 @@ const UI_DIALOGS = new Set(["select", "confirm", "input", "editor"]);
 
 /** Starts one RPC pi and waits until it answers. Resolves the worker handle or throws. */
 export async function startRpcWorker({ pi, args, cwd, env }) {
-	const child = spawn(pi, args, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+	const child = spawnBin(pi, args, { cwd, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
 	const w = { child, pid: child.pid, listeners: new Set(), pending: new Map(), stderr: "", served: 0, sessionId: undefined, thinking: undefined, dead: false };
 	let next = 0, buf = "";
 	w.exited = new Promise((resolve) => {
@@ -1206,8 +1327,8 @@ export async function startRpcWorker({ pi, args, cwd, env }) {
 		if (w.dead) return;
 		try { child.stdin.end(); } catch {} // orderly shutdown
 		const gone = await Promise.race([w.exited.then(() => true), sleep(5000).then(() => false)]);
-		if (!gone) { try { process.kill(-w.pid, "SIGTERM"); } catch {} }
-		if (!gone && !(await Promise.race([w.exited.then(() => true), sleep(5000).then(() => false)]))) { try { process.kill(-w.pid, "SIGKILL"); } catch {} }
+		if (!gone) { killTree(w.pid, "SIGTERM"); }
+		if (!gone && !(await Promise.race([w.exited.then(() => true), sleep(5000).then(() => false)]))) { killTree(w.pid, "SIGKILL"); }
 	};
 	try { await w.request("get_state", {}, 120_000); }
 	catch (e) { await w.close(); throw new Error(`could not start pi in RPC mode: ${e.message}`); }
@@ -1588,7 +1709,7 @@ export function checkBroker(c) {
 const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
 export function brokerCommand(b, cmd, cwd) {
-	const pre = `export PATH=${shq(b.shims)}:"$PATH"; `;
+	const pre = `export PATH=${WIN ? `"$(cygpath -u ${shq(b.shims)})"` : shq(b.shims)}:"$PATH"; `;
 	// go test / go vet: the go shim (per-package results); other commands: the broker runs them whole
 	const goOnly = /\bgo\s+(test|vet)\b/.test(cmd) && !/\b(vitest|jest|pytest|tsc|eslint|oxlint|ruff|mypy|pyright|pnpm|npm|yarn|bun|make)\b/.test(cmd);
 	return goOnly ? `${pre}${cmd}` : `${pre}${shq(b.node)} ${shq(b.cli)} exec --cwd ${shq(cwd)} -- ${shq(cmd)}`;
@@ -1607,7 +1728,10 @@ function checksText(c) {
 	}
 	const raw = c.checks.filter((x) => !/^pi-check(\s|$)/.test(x));
 	const tool = raw.length !== c.checks.length;
-	return [raw.length ? `${raw.map((x) => `(${x})`).join(" && ")} (from the repo root)` : "", tool ? "the `check` tool (it must report RESULT: PASS)" : ""].filter(Boolean).join(", and ");
+	// Claude Code has no `check` tool: the same broker runs from the shell
+	const b = c.harness === "claude" && checkBroker(c);
+	const via = b ? `${shq(b.node)} ${shq(b.cli)} run (it must report RESULT: PASS)` : "the `check` tool (it must report RESULT: PASS)";
+	return [raw.length ? `${raw.map((x) => `(${x})`).join(" && ")} (from the repo root)` : "", tool ? via : ""].filter(Boolean).join(", and ");
 }
 
 /** The shell line for one check: through pi-check when it is installed. */
@@ -1743,6 +1867,61 @@ async function prepareWorktree(ctx, slot) {
 // ---------- sessions ----------
 
 /** Session files of terminal-mode items (.pi-queue/sessions/**), by session id. */
+const USAGE_KEYS = ["turns", "input", "output", "cacheRead", "cacheWrite", "cost"];
+
+/** Tokens and cost of every worker session in this run, per item and in total, read from the session files Pi
+ *  writes (each assistant message carries its usage and its cost at the model's catalog price). A file is read
+ *  again only when it grew, so this stays cheap on large runs. */
+export function usageSummary(repo) {
+	const root = join(repo, DIR, "sessions"), cacheFile = join(repo, DIR, "usage.json");
+	let cache = {};
+	try { cache = JSON.parse(readFileSync(cacheFile, "utf8")); } catch {}
+	const next = { ...cache }, files = []; // entries of deleted sessions stay counted
+	const walk = (dir) => { for (const e of readdirSync(dir, { withFileTypes: true })) e.isDirectory() ? walk(join(dir, e.name)) : e.name.endsWith(".jsonl") && files.push(join(dir, e.name)); };
+	try { walk(root); } catch {}
+	for (const file of files) {
+		const rel = file.slice(root.length + 1);
+		let size = 0;
+		try { size = statSync(file).size; } catch { continue; }
+		if (cache[rel]?.size === size) { next[rel] = cache[rel]; continue; }
+		const u = { size, item: "", models: {}, billed: true };
+		for (const k of USAGE_KEYS) u[k] = 0;
+		for (const line of readFileSync(file, "utf8").split("\n")) {
+			if (!line) continue;
+			let d;
+			try { d = JSON.parse(line); } catch { continue; }
+			if (d.type === "session_info") u.item = d.name?.match(/^queue (\S+):/)?.[1] ?? u.item;
+			const m = d.message, x = m?.usage;
+			if (d.type !== "message" || m.role !== "assistant" || !x) continue;
+			u.turns++;
+			u.input += x.input ?? 0; u.output += x.output ?? 0; u.cacheRead += x.cacheRead ?? 0; u.cacheWrite += x.cacheWrite ?? 0;
+			u.cost += x.cost?.total ?? 0;
+			if (!x.cost?.totalFromProvider) u.billed = false;
+			const model = `${m.provider}/${m.model}`;
+			u.models[model] = (u.models[model] ?? 0) + 1;
+		}
+		next[rel] = u;
+	}
+	try { writeFileSync(cacheFile, JSON.stringify(next)); } catch {}
+	const total = { items: {}, models: {}, billed: true };
+	for (const k of USAGE_KEYS) total[k] = 0;
+	for (const u of Object.values(next)) {
+		const item = (total.items[u.item || "other"] ??= Object.fromEntries(USAGE_KEYS.map((k) => [k, 0])));
+		for (const k of USAGE_KEYS) { total[k] += u[k]; item[k] += u[k]; }
+		for (const [m, n] of Object.entries(u.models)) total.models[m] = (total.models[m] ?? 0) + n;
+		if (u.turns && !u.billed) total.billed = false;
+	}
+	return total;
+}
+
+/** One line: turns, tokens, cache share and cost. */
+export function usageLine(u) {
+	if (!u?.turns) return "";
+	const tok = (n) => (n >= 1e9 ? `${(n / 1e9).toFixed(2)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+	const read = u.input + u.cacheRead;
+	return `${u.turns} model turns · input ${tok(read)} (${read ? Math.round((100 * u.cacheRead) / read) : 0}% from cache) · cache writes ${tok(u.cacheWrite)} · output ${tok(u.output)} · $${u.cost.toFixed(2)}${u.billed ? "" : " at catalog prices"}`;
+}
+
 export function sessionFiles(repo, ids) {
 	const root = join(repo, DIR, "sessions");
 	const want = new Set(ids);
@@ -1769,6 +1948,7 @@ export async function deleteSessions(ctx, ids, mode = "delete") {
 	const sessions = ctx.state.sessions ?? {};
 	const webIds = ids.filter((id) => sessions[id]?.web);
 	const cliIds = ids.filter((id) => sessions[id] && !sessions[id].web);
+	if (cliIds.length) usageSummary(ctx.repo); // count their tokens before the files go
 	let n = 0;
 	for (let i = 0; ctx.web && i < webIds.length; i += 500) {
 		const batch = webIds.slice(i, i + 500);
@@ -1826,7 +2006,7 @@ async function workItem(ctx, slot, wt, item) {
 	const cliId = randomUUID();
 	const web = ctx.web; // one backend for the whole item, even if Pi Web goes away meanwhile
 	const ref = { id: web ? undefined : cliId, web };
-	const rpc = !web && ctx.c.workerMode !== "json";
+	const rpc = !web && ctx.c.workerMode !== "json" && ctx.c.harness !== "claude";
 	const turn = async (prompt, minutes, onAct, phase = "coding", tref = ref, tname = name) => {
 		const worker = { ...ctx, web, c, onWorker: (identity) => { if (tref === ref) Object.assign(live, identity); else Object.assign(live, Object.fromEntries(Object.entries(identity).filter(([k]) => k !== "sessionId"))); save(); } };
 		const giveUpAt = Date.now() + (c.outageMinutes ?? 180) * 60_000;
@@ -1891,7 +2071,7 @@ async function workItem(ctx, slot, wt, item) {
 	const previous = existsSync(prior) ? priorNotes(readFileSync(prior, "utf8")) : "";
 	// What its prerequisites declared they produce must be in this checkout before a worker is spent on it.
 	const missingInputs = deps.filter((o) => state.done[o.key] && !state.released?.[o.key]).flatMap((o) => (o.produces ?? []).filter((p) => !existsSync(join(wt, p))).map((p) => `${p} (from ${o.id})`));
-	let t = missingInputs.length ? { status: "ok", reply: "", err: "" } : await turn(itemPrompt(c, item) + depNote + failedNote + previous, c.itemMinutes, onActivity, item.check ? "verification" : "coding");
+	let t = missingInputs.length ? { status: "ok", reply: "", err: "" } : await turn(itemPrompt(c, item, sharedContext(repo, c)) + depNote + failedNote + previous, c.itemMinutes, onActivity, item.check ? "verification" : "coding");
 	if (ref.id) {
 		state.sessions = { ...(state.sessions ?? {}), [ref.id]: { item: item.id, status: "running", web: !!web } };
 		save();
@@ -2349,6 +2529,7 @@ async function workItem(ctx, slot, wt, item) {
 
 /** Processes whose working directory is inside `dir`: dev servers, emulators and watchers a worker left running. */
 export async function straysIn(dir) {
+	if (WIN) return []; // no cheap way to read another process's working directory
 	let root;
 	try { root = realpathSync(dir); } catch { return []; }
 	const inside = (p) => p === root || p.startsWith(`${root}/`);
@@ -2471,7 +2652,7 @@ export async function reconcileInterrupted({ repo, c, state, save, log, branch }
 		let alive = false;
 		if (Number.isInteger(r?.pid) && pidAlive(r.pid)) {
 			for (const sig of ["SIGTERM", "SIGKILL"]) {
-				try { process.kill(-r.pid, sig); } catch { try { process.kill(r.pid, sig); } catch {} }
+				killTree(r.pid, sig);
 				for (let i = 0; i < 20 && pidAlive(r.pid); i++) await sleep(250);
 				if (!pidAlive(r.pid)) break;
 			}
@@ -2480,7 +2661,7 @@ export async function reconcileInterrupted({ repo, c, state, save, log, branch }
 		// the dead runner's shared background pi (its stdin closed, so it is normally gone already)
 		if (Number.isInteger(r?.rpcPid) && pidAlive(r.rpcPid)) {
 			for (const sig of ["SIGTERM", "SIGKILL"]) {
-				try { process.kill(-r.rpcPid, sig); } catch { try { process.kill(r.rpcPid, sig); } catch {} }
+				killTree(r.rpcPid, sig);
 				for (let i = 0; i < 20 && pidAlive(r.rpcPid); i++) await sleep(250);
 				if (!pidAlive(r.rpcPid)) break;
 			}
@@ -2593,7 +2774,7 @@ export async function main(repo) {
 	ctx.queueText = () => { try { return readFileSync(queuePath, "utf8"); } catch { return ""; } };
 	ctx.currentItems = () => allItems(ctx.queueText(), state);
 	ctx.plannedCount = () => parseQueue(ctx.queueText()).length;
-	if (c.runIn !== "cli") {
+	if (c.runIn !== "cli" && c.harness !== "claude") {
 		const found = await findPiWeb(c);
 		if (found.url) {
 			c.piWebUrl = found.url;
@@ -2603,7 +2784,7 @@ export async function main(repo) {
 	}
 	const parallel = c.worktrees ? Math.max(1, Math.floor(c.parallel) || 1) : 1;
 	const startTip = (await git(repo, "rev-parse", branch)).out.trim();
-	log(`START · branch ${branch} · ${c.worktrees ? `up to ${parallel} coding + ${parallel} verification (worktrees)` : "one at a time in your repo folder"} · ${c.model || "default model"} @ ${c.thinking || "default"} · ${ctx.web ? `items run as Pi Web sessions (${c.piWebUrl})` : `items run as background pi (${ctx.pi})`}`);
+	log(`START · branch ${branch} · ${c.worktrees ? `up to ${parallel} coding + ${parallel} verification (worktrees)` : "one at a time in your repo folder"} · ${c.model || "default model"} @ ${c.thinking || "default"} · ${ctx.web ? `items run as Pi Web sessions (${c.piWebUrl})` : `items run as background ${c.harness === "claude" ? "Claude Code" : "pi"} (${ctx.pi})`}`);
 
 	// worktrees are made when a slot is first used; w0 now, for the baseline check
 	let maxW = c.worktrees ? Math.max(1, Math.floor(c.parallel) || 1) : 1;
@@ -2979,7 +3160,7 @@ export async function main(repo) {
 	}
 }
 
-export { piTurn, webTurn, checksText, prepareWorktree };
+export { piTurn, claudeTurn, webTurn, checksText, prepareWorktree };
 
 const isMain = process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href;
 if (isMain) {

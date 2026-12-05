@@ -63,6 +63,21 @@ In your application's Git repository:
 
 Extensions run with your user permissions. pi-flow executes commands, creates worktrees and commits work; cleanup can remove task sessions and failed branches. pi-check runs project check commands and keeps local cache/state. Review the source and use trusted repositories. No credentials are distributed with these packages.
 
+## Claude Code
+
+pi-flow and pi-check also install as Claude Code plugins, from this repository's marketplace:
+
+```
+/plugin marketplace add stacknyu/stack-pi-plugins
+/plugin install pi-flow@stacknyu
+/plugin install pi-check@stacknyu
+```
+
+- `/task <request>` plans in the chat, asks its questions (including which Claude models to use, with their prices), then hands off to the queue.
+- `/queue` shows where the queue stands; `/queue usage` shows tokens (input, cache reads and writes, output) and cost per item. `/queue log <id>`, `start`, `stop`, `retry`, `answer` work as in Pi.
+- `/check` runs pi-check; run `/check install-shims` once per machine so queue items use the shared broker.
+- Workers, `[check]` items and the automatic manager run as `claude -p` with edits and Bash allowed; the runner still enforces allowed paths, size limits and checks. Node 22.19 or newer and a signed-in `claude` on your PATH are needed.
+
 ## Native CLI and Pi Web compatibility
 
 All three plugins use Pi's standard extension API; Pi Web is not required. Web integration targets [pi-web 0.15.0](https://github.com/agegr/pi-web/tree/f130910abf662b506b2ef2f475fc21a2fe57badc) with Pi 1.5.0.

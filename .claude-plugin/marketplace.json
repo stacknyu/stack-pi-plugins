@@ -1,0 +1,9 @@
+{
+  "name": "stacknyu",
+  "owner": { "name": "Stacknyu" },
+  "metadata": { "description": "pi-flow and pi-check for Claude Code: plan a large task, run it as a queue of Claude Code workers, and share one check runner." },
+  "plugins": [
+    { "name": "pi-flow", "source": "./packages/pi-flow", "description": "Plan a large task, answer its questions, and let a queue of fresh Claude Code sessions build it, with checks, recovery and token/cost tracking." },
+    { "name": "pi-check", "source": "./packages/pi-check", "description": "One shared, cached check runner per repo (Go, TypeScript, Python) for every session and worktree." }
+  ]
+}

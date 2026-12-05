@@ -1,5 +1,14 @@
 # pi-flow changelog
 
+## Unreleased
+
+- **Shared task documents are cached.** The task's brief, rules and questions are put at the very start of every worker prompt, the same bytes for every worker, so the provider caches them once for the whole queue and workers spend no turns opening them. AGENTS.md is left to the harness; files over 60,000 characters are still read by the worker. The item's own line now comes last.
+- **Tokens and cost are tracked.** `/queue status` shows the run's model turns, input (and the share read from cache), cache writes, output and cost; `/queue log <id>` shows the item's. They are read from Pi's session files, where every reply carries its usage and its catalog cost; a session is read again only when it grew.
+- **Model choice is asked and stored.** The planner sees cache prices too, and when you have not named a model family it asks first, with a recommended light/standard/heavy pick. Handoff stores the run's models and their rates in `.pi-queue/models.json`.
+- **Claude Code support.** pi-flow and pi-check install as Claude Code plugins from this repository (`/plugin marketplace add stacknyu/stack-pi-plugins`, then `/plugin install pi-flow@stacknyu` and `pi-check@stacknyu`). `/task <request>` plans in the Claude Code chat with a bundled, dated Claude price list; `/queue` controls the queue and shows tokens and cost. Workers, `[check]` items and the automatic manager run as `claude -p` (setting `"harness": "claude"`, which the Claude Code commands set); each turn's usage and cost go into the same session files, so usage reads both harnesses alike. Pi and Pi Web are unchanged and stay the default.
+- Usage of finished item sessions stays counted after their session files are cleaned up.
+- **Runs on Windows as well as macOS and Linux.** On Windows, shell lines run through Git for Windows' bash (as in Claude Code; `CLAUDE_CODE_GIT_BASH_PATH` overrides it), `claude`/`pi` are found as `.exe` or npm `.cmd` shims, stopped workers end with their whole process tree, and no console windows open. Leftover-process cleanup in worktrees and keep-awake stay macOS/Linux and macOS only.
+
 ## 1.11.5
 
 - Before an item is judged, its work moves onto the branch tip, so its checks include items merged while it ran. Judged on the base it started from, an item failed on problems the branch had already fixed (a launcher fix, an export another item removed) and needed a retry. A conflict leaves the work where it was; the merge step's conflict handling still applies.

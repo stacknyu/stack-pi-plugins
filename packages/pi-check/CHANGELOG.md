@@ -1,5 +1,10 @@
 # pi-check changelog
 
+## Unreleased
+
+- Runs on Windows: check commands go through Git for Windows' bash, tools are found by their `.exe`/`.cmd` names, Python virtualenvs in `Scripts/`, and timed-out checks end with their process tree.
+- Installs as a Claude Code plugin; `/check` runs the CLI.
+
 ## 1.2.4
 
 - Type-check failures that name an absolute path (a dependency's file in `node_modules`) are recognised as the same failure in every worktree. Each worktree's root was part of the failure ID, so a pre-existing base failure counted as new and failed unrelated items.

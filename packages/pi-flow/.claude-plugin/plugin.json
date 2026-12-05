@@ -1,0 +1,7 @@
+{
+  "name": "pi-flow",
+  "version": "1.12.0",
+  "description": "Plan a large task, answer its questions, and let a queue of fresh Claude Code sessions build it, with checks, recovery and token/cost tracking.",
+  "license": "MIT",
+  "repository": "https://github.com/stacknyu/stack-pi-plugins"
+}

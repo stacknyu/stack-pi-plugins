@@ -107,7 +107,7 @@ export async function connect(cwd, { start = true } = {}) {
 	const log = openSync(join(dir, "broker.out"), "a");
 	const env = { ...process.env, PATH: cleanPath() };
 	delete env.PI_CHECK_SHIM_DIR;
-	spawn(process.execPath, [BROKER, rr.main], { cwd: rr.main, detached: true, stdio: ["ignore", log, log], env }).unref();
+	spawn(process.execPath, [BROKER, rr.main], { cwd: rr.main, detached: true, windowsHide: true, stdio: ["ignore", log, log], env }).unref();
 	for (let i = 0; i < 100; i++) {
 		await sleep(150);
 		info = loadJson(file);

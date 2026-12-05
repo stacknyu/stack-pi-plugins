@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { CLI, SHIM_DIR, call, cleanPath, connect, installShims } from "./lib/client.mjs";
 import { CONFIG_FILE } from "./lib/repo.mjs";
-import { STATE_DIR, VERSION, fmtMs, normRel, repoRoots, shq, tailLines, which } from "./lib/util.mjs";
+import { SH, STATE_DIR, VERSION, fmtMs, normRel, repoRoots, shq, tailLines, which } from "./lib/util.mjs";
 
 const HELP = `pi-check ${VERSION} — one shared, cached, speculative check runner per repo (Go, TypeScript, Python)
 
@@ -224,7 +224,7 @@ function statusText(s) {
 
 async function execCommand(cwd, command, env) {
 	if (process.env.PI_CHECK_BYPASS === "1") {
-		const r = spawnSync("/bin/sh", ["-c", command], { cwd, stdio: "inherit", env: { ...process.env, PATH: cleanPath() } });
+		const r = spawnSync(SH, ["-c", command], { cwd, stdio: "inherit", env: { ...process.env, PATH: cleanPath() } });
 		return r.status ?? 1;
 	}
 	try {

@@ -84,7 +84,7 @@ export async function supervise(repo, { tickMs = HEALTH_TICK_MS, reviewBackoffMs
 		if (stopped() || paused() || runnerAlive() || !childExited) return;
 		launchedFromRunId = loadJson(join(repo, DIR, "state.json"), {}).runId;
 		childExited = false;
-		child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "runner.mjs"), repo], { cwd: repo, stdio: ["ignore", "inherit", "inherit", "ipc"] });
+		child = spawn(process.execPath, [join(dirname(fileURLToPath(import.meta.url)), "runner.mjs"), repo], { cwd: repo, windowsHide: true, stdio: ["ignore", "inherit", "inherit", "ipc"] });
 		// Latch events even during a model turn: a one-shot wait listener loses these wakes.
 		child.on("message", wake);
 		child.once("exit", () => { childExited = true; wake(); });
@@ -135,7 +135,7 @@ export async function supervise(repo, { tickMs = HEALTH_TICK_MS, reviewBackoffMs
 		// The manager is a short chat-only turn. It runs as background pi unless managerIn is "web":
 		// it must keep working when Pi Web restarts or was not running at the first start.
 		let web = null;
-		if (c.managerIn === "web") {
+		if (c.managerIn === "web" && c.harness !== "claude") {
 			const found = await findPiWeb(c);
 			if (found.url) web = webClient({ ...c, piWebUrl: found.url });
 			else log("Pi Web unavailable; the manager runs as background pi");

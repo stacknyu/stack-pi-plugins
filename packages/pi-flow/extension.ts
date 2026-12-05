@@ -49,6 +49,8 @@ import {
 	run,
 	tail,
 	webClient,
+	usageSummary,
+	usageLine,
 } from "./runner.mjs";
 import { FLOW_DIR, TASKS_DIR, exclude, saveProfile, setupRepo } from "./setup.mjs";
 
@@ -99,7 +101,7 @@ export function updateQueueConfig(cwd: string) {
 		const backup = `${file}.bak-${old.configVersion ?? "unversioned"}`;
 		if (!existsSync(backup)) writeFileSync(backup, raw, { flag: "wx", mode: 0o600 });
 		else if (readFileSync(backup, "utf8") !== raw) throw new Error(`Existing backup differs: ${backup}. Config left unchanged.`);
-		const additions = Object.fromEntries(["releaseDependents", "minFreeMemoryGB", "killStrays", "workerMode", "workerMcp", "workerRecycle", "subagents", "rework", "maxReworks", "widenScope", "widenMax"].filter(k => !(k in old)).map(k => [k, (DEFAULTS as any)[k]]));
+		const additions = Object.fromEntries(["releaseDependents", "minFreeMemoryGB", "killStrays", "workerMode", "harness", "claudeCommand", "workerMcp", "workerRecycle", "subagents", "rework", "maxReworks", "widenScope", "widenMax"].filter(k => !(k in old)).map(k => [k, (DEFAULTS as any)[k]]));
 		const unknown = Object.keys(old).filter(k => !(k in DEFAULTS) && ![...CARRIED, "recovery", "outagePauses", "piWebPassword", "progressMinutes", "itemChecks"].includes(k));
 		const approval = loadJson(join(dir, "manager.json"), {})?.approval;
 		const stale = approval && approval !== approvedTask(cwd, readConfig(cwd));
@@ -236,7 +238,7 @@ async function startRunner(cwd: string, resume = false): Promise<string> {
 	const logFile = join(cwd, DIR, "log.md");
 	const before = readText(logFile).length;
 	const out = openSync(join(cwd, DIR, "runner.out"), "a");
-	const child = spawn(LOGIN_SHELL, ["-lc", 'exec node "$0" "$@"', RUNNER, cwd, ...(resume ? ["--resume"] : [])], { cwd, detached: true, stdio: ["ignore", out, out] });
+	const child = spawn(LOGIN_SHELL, ["-lc", 'exec node "$0" "$@"', RUNNER, cwd, ...(resume ? ["--resume"] : [])], { cwd, detached: true, windowsHide: true, stdio: ["ignore", out, out] });
 	child.on("error", () => {});
 	child.unref();
 	closeSync(out);
@@ -272,7 +274,7 @@ Workspace: ${W}/ (task.json already exists there)
 ${facts}
 
 Available authenticated models (exact provider/id, supported thinking levels, advertised USD per million tokens; prices are not speed benchmarks):
-${models.map((m) => `- ${m.provider}/${m.id}: thinking=${getSupportedThinkingLevels(m).join(",")}; input=${m.cost?.input ?? "unknown"}, output=${m.cost?.output ?? "unknown"}`).join("\n") || "No catalog supplied: retain configured defaults; do not invent a model id."}
+${models.map((m) => `- ${m.provider}/${m.id}: thinking=${getSupportedThinkingLevels(m).join(",")}; input=${m.cost?.input ?? "unknown"}, output=${m.cost?.output ?? "unknown"}, cache read=${m.cost?.cacheRead ?? "unknown"}, cache write=${m.cost?.cacheWrite ?? "unknown"}`).join("\n") || "No catalog supplied: retain configured defaults; do not invent a model id."}
 Queue defaults: model=${readConfig(cwd).model || "Pi default"}, thinking=${readConfig(cwd).thinking || "Pi default"}.
 
 The pi-flow skill's references/items.md explains the item format, tags and how the queue treats them; read it before writing items.md.
@@ -299,7 +301,7 @@ The pi-flow skill's references/items.md explains the item format, tags and how t
   "autonomy": "full" (default: while the queue runs, the automatic manager answers workers' decision questions itself from brief/rules/questions and logs each answer in .pi-queue/decisions.md) or "ask" (such items wait for the user). Use "ask" only when the user wants to make those calls personally,
   "recovery": {"maxAttempts": 2, "maxRepairs": 4, "maxRestarts": 3}
 - Agree recovery authority upfront in rules.md/questions.md: retries per failed item, total narrowly scoped repair items, and clean runner restarts. The recommended recovery budget above needs no further approval during execution; set individual budgets to 0 to prohibit them. Handoff accepts maximums of 5 attempts, 20 repair items and 10 restarts (restarts count only while no item passes in between). Repairs inherit the failed item's paths, checks, model and limits; no new goals, credentials, destructive recovery or safety bypass. Resolve required environment access and decisions before launch. Unrepairable work is recorded as failed while independent work continues.
-- Choose a [tier: light|standard|heavy] for each item during planning (or an exact [model: provider/id] [thinking: level] when one item needs something special). Use the least costly tier you judge sufficient, not automatically the cheapest: copy/text changes, renames, config and other mechanical localized edits are light; ordinary feature work is standard; cross-cutting design, authority/security, migrations and final verification are heavy. Never give a mechanical edit the strongest model. Honor the user's model preferences. Record a short rationale per tier in rules.md. Do not claim an objectively perfect model or infer speed from price. With no catalog, omit "tiers" and the tags and inherit defaults rather than guess.
+- Choose a [tier: light|standard|heavy] for each item during planning (or an exact [model: provider/id] [thinking: level] when one item needs something special). Use the least costly tier you judge sufficient, not automatically the cheapest: copy/text changes, renames, config and other mechanical localized edits are light; ordinary feature work is standard; cross-cutting design, authority/security, migrations and final verification are heavy. Never give a mechanical edit the strongest model. Honor the user's model preferences. If the user has not said which model family or provider to use, make that Q1 in questions.md: the families in the catalog with their input/output price, and your recommended light/standard/heavy pick from one family. Record a short rationale per tier in rules.md. Do not claim an objectively perfect model or infer speed from price. With no catalog, omit "tiers" and the tags and inherit defaults rather than guess.
 - Decide size-escalation/splitting policy upfront in rules.md; automatic increases never override explicit repository/task prohibitions. Resolve approval questions now, not during unattended work.
 
 ## 3. Ask
@@ -422,6 +424,11 @@ async function handoff(cwd: string, slug: string, ctx: any): Promise<{ ok: boole
 	const outside = (items as any[]).filter((i) => i.areas?.length && !i.areas.every((a: string) => allowed.some((p) => areasOverlap([a], [p]) && a.startsWith(p.split("*")[0].replace(/\/+$/, "")))));
 	if (outside.length) warnings.push(`${outside.length} item(s) list areas outside allowedPaths (${outside.slice(0, 4).map((i) => i.id).join(", ")}); their changes there will be rejected.`);
 	if (problems.length) return { ok: false, text: `Not handed off yet. Fix these and call task_handoff again:\n- ${problems.join("\n- ")}` };
+	// The models this run may use and their catalog rates (USD per million tokens), kept with the run's usage.
+	const picked = new Set([defaults.model, ...Object.values(tiers).map((t: any) => t.model), ...items.map((i: any) => { try { return itemConfig(defaults, i).model; } catch { return undefined; } })].filter(Boolean));
+	const rates = [...picked].map((id) => available.find((m: any) => `${m.provider}/${m.id}` === id)).filter(Boolean).map((m: any) => ({ model: `${m.provider}/${m.id}`, cost: m.cost }));
+	mkdirSync(join(cwd, DIR), { recursive: true });
+	writeFileSync(join(cwd, DIR, "models.json"), JSON.stringify({ at: new Date().toISOString(), default: defaults.model ?? null, tiers, rates }, null, 2));
 
 	// checks: the plan's, else verified ones from setup that cover the allowed paths
 	const info: any = loadJson(join(cwd, FLOW_DIR, "repo.json"), null);
@@ -526,13 +533,13 @@ export function settingsText(existing: any, config: any): string {
 	return [
 		"Effective settings:",
 		`- setup: ${setup}`,
-		`- worktrees: ${config.worktrees ? "yes" : "no (items run in the repo folder, one at a time)"} (${config.parallel > 1 ? "needed for parallel > 1" : from("worktrees")}) · items run as: ${config.runIn === "auto" ? "Pi Web sessions if Pi Web runs, else background pi" : config.runIn} (${from("runIn")})${config.runIn !== "web" ? ` · background pi: ${config.workerMode === "json" ? "a new process per turn" : `${config.parallel} shared process(es)`}, MCP ${config.workerMcp ? "on" : "off"}` : ""}`,
+		`- worktrees: ${config.worktrees ? "yes" : "no (items run in the repo folder, one at a time)"} (${config.parallel > 1 ? "needed for parallel > 1" : from("worktrees")}) · items run as: ${config.harness === "claude" ? "Claude Code (claude -p)" : config.runIn === "auto" ? "Pi Web sessions if Pi Web runs, else background pi" : config.runIn} (${from("runIn")})${config.runIn !== "web" && config.harness !== "claude" ? ` · background pi: ${config.workerMode === "json" ? "a new process per turn" : `${config.parallel} shared process(es)`}, MCP ${config.workerMcp ? "on" : "off"}` : ""}`,
 		`- recovery: rework ${config.rework === false ? "off (model review)" : `on, ${config.maxReworks ?? 2} per item`} · scope widening ${config.autonomy === "full" && config.widenScope !== false ? "on (logged)" : "off"} · autonomy ${config.autonomy}`,
 		carried.length ? `- kept from your previous run: ${carried.map((k) => `${k}=${JSON.stringify(existing[k])}`).join(", ").slice(0, 600)}` : "- nothing kept from a previous run",
 	].join("\n");
 }
 
-const CARRIED = ["manager", "setup", "parallel", "parallelMin", "piWebUrl", "runIn", "piCommand", "copyFromRepo", "checkBroker", "deleteSessions", "keepAwake", "managerIn", "managerModel", "managerThinking", "checkMinutes", "generatedPaths", "worktrees", "workerMode", "workerMcp", "workerRecycle", "subagents", "rework", "maxReworks", "widenScope", "widenMax"];
+const CARRIED = ["manager", "setup", "parallel", "parallelMin", "piWebUrl", "runIn", "piCommand", "copyFromRepo", "checkBroker", "deleteSessions", "keepAwake", "managerIn", "managerModel", "managerThinking", "checkMinutes", "generatedPaths", "worktrees", "workerMode", "harness", "claudeCommand", "workerMcp", "workerRecycle", "subagents", "rework", "maxReworks", "widenScope", "widenMax"];
 /** The operational settings a new plan keeps from the previous queue config; everything else is reset. */
 export function carriedConfig(previous: any): any {
 	return Object.fromEntries(Object.entries(previous ?? {}).filter(([k]) => CARRIED.includes(k)));
@@ -604,7 +611,7 @@ async function cleanup(cwd: string, all: boolean, currentSession: string): Promi
 			notes.push(`kept the ${wts.length} worktrees: ${left} item session(s) still exist; remove those first`);
 		} else if (wts.length) {
 			const script = `${wts.map((w) => `git worktree remove --force "${join(root, w)}"; rm -f "${join(root, `${w}.ready`)}"`).join("; ")}; git worktree prune`;
-			spawn(LOGIN_SHELL, ["-lc", script], { cwd, detached: true, stdio: "ignore" }).unref();
+			spawn(LOGIN_SHELL, ["-lc", script], { cwd, detached: true, windowsHide: true, stdio: "ignore" }).unref();
 			notes.push(`removing ${wts.length} worktrees in the background (the next task reinstalls them)`);
 		}
 	}
@@ -696,7 +703,8 @@ async function itemText(cwd: string, id: string): Promise<string> {
 	const live = readText(join(cwd, DIR, "live", `${id}.log`)).trim().split("\n").slice(-20).join("\n");
 	const sha = state.done[item.key];
 	const diff = sha && sha !== "checked" ? (await git(cwd, "show", "--stat", "--format=%h %s", sha)).out.trim().slice(0, 2000) : "";
-	return [`${item.line}`, `status: ${status}`, diff ? `commit:\n${diff}` : "", note ? `last result:\n${note}` : "", live ? `activity:\n${live}` : ""].filter(Boolean).join("\n\n");
+	const used = usageLine(usageSummary(cwd).items[id]);
+	return [`${item.line}`, `status: ${status}`, used ? `usage: ${used}` : "", diff ? `commit:\n${diff}` : "", note ? `last result:\n${note}` : "", live ? `activity:\n${live}` : ""].filter(Boolean).join("\n\n");
 }
 
 /** Persist controls in one inbox; only the runner mutates queue state. */
@@ -767,7 +775,7 @@ How to help me:
 }
 
 // exported for tests
-export { cleanup, handoff, planPrompt, control, startRunner };
+export { cleanup, handoff, planPrompt, control, startRunner, liveLines, itemText, overviewText, problemText, makeSlug, taskFile };
 
 // ---------- the extension ----------
 
@@ -1050,7 +1058,8 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (cmd === "status") {
 				const p = runnerPid(cwd) ? "" : problemText(cwd);
-				ctx.ui.notify(`${liveLines(cwd).join("\n")}${p ? `\n\nLast problem:\n${p}` : ""}`, "info");
+				const used = usageLine(usageSummary(cwd));
+				ctx.ui.notify(`${liveLines(cwd).join("\n")}${used ? `\n\nusage: ${used}` : ""}${p ? `\n\nLast problem:\n${p}` : ""}`, "info");
 				return;
 			}
 			if (cmd === "log" || cmd === "open") {
